@@ -49,6 +49,7 @@ private:
     void parseComprehensionClauses(Comprehension& comp);
     std::unique_ptr<Expr> parseLambda();
     std::unique_ptr<Expr> parseFString(const Token& token);
+    std::unique_ptr<Expr> parseSubscriptIndex();
 
 public:
     PyCppParser(const std::vector<Token>& tokens);

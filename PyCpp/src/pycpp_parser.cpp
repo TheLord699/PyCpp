@@ -86,8 +86,6 @@ static std::string syntaxHint(const std::string& m) {
         return "use a smaller literal, or a float";
     if (has("not supported yet"))
         return "this Python feature is not implemented in PyCPP; see the README for the supported syntax";
-    if (has("chained comparisons"))
-        return "write each comparison separately: `a < b and b < c`";
     if (has("invalid assignment target"))
         return "only a variable, a member (a.b), an element (a[i]) or a dereference (*p) can be assigned to";
     if (has("unexpected character"))
@@ -107,7 +105,6 @@ static const char* syntaxCode(const std::string& m) {
     if (has("after the end of the statement")) return "E0005";
     if (has("expected ')'") || has("expected ']'") || has("expected '}'")) return "E0007";
     if (has("invalid assignment target")) return "E0008";
-    if (has("chained comparisons")) return "E0009";
     if (has("out of range") || has("too large for 64 bits")) return "E0010";
     if (has("not supported")) return "E0011";
     if (has("type specification")) return "E0012";
@@ -533,6 +530,28 @@ std::unique_ptr<Stmt> PyCppParser::parseTopLevelStatement() {
         return parseUseStmt();
     }
 
+    // link "raylib", "m" [if windows|linux|macos]   (`link` followed by a string: a name otherwise)
+    if (check(TokenType::IDENTIFIER) && peek().value == "link" && checkNext(TokenType::STRING_LITERAL)) {
+        const Token keyword = advance();
+        auto link = std::make_unique<LinkStmt>();
+        link->line = keyword.line;
+        link->column = keyword.column;
+        do {
+            const Token lib = consume(TokenType::STRING_LITERAL, "Expected a library name in quotes after 'link'");
+            if (lib.value.empty()) throw std::runtime_error("Expected a library name in quotes after 'link'");
+            link->libraries.push_back(lib.value);
+        } while (match(TokenType::COMMA));
+        if (match(TokenType::IF)) {
+            const Token os = advance();
+            if (os.value != "windows" && os.value != "linux" && os.value != "macos")
+                throw std::runtime_error("unknown platform '" + os.value +
+                                         "' in 'link ... if': expected windows, linux or macos");
+            link->platform = os.value;
+        }
+        expectStatementEnd();
+        return link;
+    }
+
     // Handle imports
     if (check(TokenType::IMPORT)) {
         advance();
@@ -645,6 +664,19 @@ std::unique_ptr<Stmt> PyCppParser::parseStatement() {
         return with_stmt;
     }
     if (check(TokenType::DEFER)) { advance(); return parseDeferStmt(); }
+    // del xs[i], d[k]   (`del` followed by '=' or ':' is a variable that happens to be named del)
+    if (check(TokenType::DEL) && !checkNext(TokenType::EQUAL) && !checkNext(TokenType::COLON) &&
+        !checkNext(TokenType::NEWLINE) && !checkNext(TokenType::LPAREN)) {
+        const Token keyword = advance();
+        auto del = std::make_unique<DelStmt>();
+        del->line = keyword.line;
+        del->column = keyword.column;
+        do {
+            del->targets.push_back(parseExpression());
+        } while (match(TokenType::COMMA));
+        expectStatementEnd();
+        return del;
+    }
     if (check(TokenType::TRY)) { advance(); return parseTryStmt(); }
     if (check(TokenType::RAISE)) { advance(); return parseRaiseStmt(); }
     if (check(TokenType::MATCH)) { advance(); return parseMatchStmt(); }
@@ -762,7 +794,9 @@ std::unique_ptr<FunctionDef> PyCppParser::parseFunctionDef() {
 
     // Special methods (__init__, __str__, ...) are lexed as dedicated keyword
     // tokens rather than IDENTIFIER, but they are valid function names after 'def'.
-    if (check(TokenType::IDENTIFIER) ||
+    // Names of built-ins (read, close, log, find, format, ...) are lexed as keywords but
+    // are ordinary names in Python, so `def read(self)` and `def log(msg: str)` are valid.
+    if (check(TokenType::IDENTIFIER) || (!atEnd() && isBuiltInFunctionToken(peek().type)) ||
         (peek().value.size() > 4 && peek().value.compare(0, 2, "__") == 0 &&
          peek().value.compare(peek().value.size() - 2, 2, "__") == 0)) {
         func->name = advance().value;
@@ -1731,7 +1765,7 @@ std::unique_ptr<ImportStmt> PyCppParser::parseFromImportStmt() {
     consume(TokenType::IMPORT, "Expected 'import' after module name");
 
     do {
-        import_stmt->imports.push_back(consume(TokenType::IDENTIFIER, "Expected name after 'import'").value);
+        import_stmt->imports.push_back(consumeName("Expected name after 'import'"));
     } while (match(TokenType::COMMA));
 
     match(TokenType::NEWLINE);
@@ -2089,9 +2123,21 @@ std::unique_ptr<Expr> PyCppParser::parseComparison() {
     };
     if (isComparison()) {
         const Token op = advance();
-        expr = makeBinary(std::move(expr), op, op.value, parseBitOr());
-        if (isComparison())   // [fix2]
-            throw std::runtime_error("chained comparisons such as a < b < c are not supported");
+        auto right = parseBitOr();
+        if (!isComparison()) return makeBinary(std::move(expr), op, op.value, std::move(right));
+        // a < b < c: a chain, so that b is evaluated only once
+        auto chain = std::make_unique<ChainedComparison>();
+        chain->line = op.line;
+        chain->column = op.column;
+        chain->operands.push_back(std::move(expr));
+        chain->ops.push_back(op.value);
+        chain->operands.push_back(std::move(right));
+        while (isComparison()) {
+            chain->ops.push_back(advance().value);
+            chain->operands.push_back(parseBitOr());
+        }
+        joinSpan(chain.get(), chain->operands.front().get(), chain->operands.back().get());
+        return chain;
     }
     return expr;
 }
@@ -2253,6 +2299,25 @@ std::unique_ptr<Expr> PyCppParser::parseFactor() {
     return expr;
 }
 
+// What follows '[' in a subscript: an index (a[i]) or a slice (a[1:3], s[::-1], xs[2:]).
+std::unique_ptr<Expr> PyCppParser::parseSubscriptIndex() {
+    const size_t first = position;
+    std::unique_ptr<Expr> start;
+    if (!check(TokenType::COLON)) {
+        start = parseExpression();
+        if (!check(TokenType::COLON)) return start;   // a plain index
+    }
+    auto slice = std::make_unique<SliceExpr>();
+    slice->line = tokens[first].line;
+    slice->column = tokens[first].column;
+    slice->start = std::move(start);
+    advance();   // ':'
+    if (!check(TokenType::COLON) && !check(TokenType::RBRACKET)) slice->stop = parseExpression();
+    if (match(TokenType::COLON) && !check(TokenType::RBRACKET)) slice->step = parseExpression();
+    finishSpan(slice.get(), first);
+    return slice;
+}
+
 std::unique_ptr<Expr> PyCppParser::parsePrimary() {
     if (atEnd()) {
         throw std::runtime_error("Unexpected end of file while parsing expression");
@@ -2412,7 +2477,7 @@ std::unique_ptr<Expr> PyCppParser::parsePrimary() {
             else if (check(TokenType::LBRACKET)) {
                 // Handle array subscript
                 advance(); // consume '['
-                auto index = parseExpression();
+                auto index = parseSubscriptIndex();
                 consume(TokenType::RBRACKET, "Expected ']' after index");
 
                 // Create a call expression for array access
@@ -2531,7 +2596,7 @@ std::unique_ptr<Expr> PyCppParser::parsePrimary() {
             }
             else if (check(TokenType::LBRACKET)) {
                 Token open = advance();
-                auto index = parseExpression();
+                auto index = parseSubscriptIndex();
                 consume(TokenType::RBRACKET, "Expected ']' after index");
                 auto subscript = std::make_unique<CallExpr>();
                 subscript->callee = std::move(result);

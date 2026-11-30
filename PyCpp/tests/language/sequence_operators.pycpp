@@ -1,0 +1,40 @@
+# expect-exit: 0
+# expect-stdout: [0.5, 0.5] [1.5, 0.5, 0.5] [[0, 0, 0], [0, 0, 5]] [1, 2, 3, 1, 2, 3, 9, 1, 2, 3, 1, 2, 3, 9] ['a', 'a', 'b'] ['a', 'a', 'b', 'c'] ===== [0.0, 0.0] 4
+# expect-stdout: [] True
+# expect-stdout: [1, 2, 3] [0, 0, 0] ----- abab xxx
+# expect-no-stderr: warning
+# Python's list/str + and *: concatenation, repetition (either order), += (extend, also
+# with itself), *=, list literals typed by the declaration, and len() of a literal.
+class Bag:
+    def __init__(self):
+        self.items: list[str] = []
+
+    def add_all(self, more: list[str]) -> void:
+        self.items += more
+
+def zeros(n: int) -> list[float]:
+    return [0.0] * n
+
+def main() -> int:
+    w: list[float] = [0.5] * 2
+    w2: list[float] = [1.5] + w
+    grid = [[0] * 3 for _ in range(2)]
+    grid[1][2] = 5
+    xs = [1, 2]
+    xs += [3]
+    xs += xs
+    ys: list[int] = [9]
+    xs += ys
+    xs *= 2
+    names = ["a"] * 2 + ["b"]
+    b = Bag()
+    b.add_all(names)
+    b.items += ["c"]
+    line = "=" * len("title")
+    print(w, w2, grid, xs, names, b.items, line, zeros(2), len([0] * 4))
+    n = 0
+    print([1] * n, "ab" * -1 == "")
+    t = "ab"
+    t *= 2
+    print([1] + [2, 3], [0] * 3, "-" * 5, t, 3 * "x")
+    return 0

@@ -7,7 +7,8 @@ param(
 
 $PSNativeCommandUseErrorActionPreference = $false
 $base = Join-Path $PSScriptRoot "PyCpp\examples"
-$gui = @("--linker-flags", "-lraylib -lopengl32 -lgdi32 -lwinmm")
+# `use <raylib.h>` links raylib and its system libraries by itself: no --linker-flags needed
+$gui = @()
 $script:results = @()
 $logDir = Join-Path $PSScriptRoot "test_logs"
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }

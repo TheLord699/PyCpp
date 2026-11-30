@@ -1,0 +1,5 @@
+def log(msg: str) -> str:
+    return "[util] " + msg
+
+def round(x: float) -> int:
+    return 42

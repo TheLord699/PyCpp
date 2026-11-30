@@ -1,0 +1,18 @@
+# expect-exit: 0
+# expect-stdout: a 1 A
+# expect-stdout: b 2 B
+# expect-stdout: aa ab ba bb
+# expect-stdout: 3 ['a', 'b']
+# `for k in d` and `[k for k in d]` give the keys of a dict (in key order: dicts are std::map).
+def main() -> int:
+    d = {"b": 2, "a": 1}
+    total = 0
+    for k in d:
+        total += d[k]
+        print(k, d[k], k.upper())
+    for k in d:
+        for k2 in d:
+            print(k + k2, end=" ")
+    print()
+    print(total, [k for k in d])
+    return 0

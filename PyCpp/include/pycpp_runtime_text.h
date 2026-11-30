@@ -183,6 +183,63 @@ R to_int(const T& value) {
     }
 }
 
+// int(text, base): base 2..36, or 0 to read the base from a 0x/0o/0b prefix. As in Python,
+// the prefix matching the base is allowed, and '_' may separate digits.
+template<class R = int, class T, class B>
+R to_int(const T& value, B base_in) {
+    static_assert(is_text<T>, "int(x, base) needs a string");
+    const std::string s(value);
+    const auto bad = [&]() -> R {
+        fail("ValueError", "invalid literal for int() with base " + std::to_string(static_cast<long long>(base_in)) +
+                           ": '" + s + "'");
+    };
+    long long base = static_cast<long long>(base_in);
+    if (base != 0 && (base < 2 || base > 36)) fail("ValueError", "int() base must be >= 2 and <= 36, or 0");
+    std::size_t first = 0, last = s.size();
+    while (first < last && std::isspace(static_cast<unsigned char>(s[first]))) ++first;
+    while (last > first && std::isspace(static_cast<unsigned char>(s[last - 1]))) --last;
+    bool negative = false;
+    if (first < last && (s[first] == '+' || s[first] == '-')) negative = s[first++] == '-';
+    if (last - first >= 2 && s[first] == '0') {
+        const char p = static_cast<char>(std::tolower(static_cast<unsigned char>(s[first + 1])));
+        const int prefixed = p == 'x' ? 16 : p == 'o' ? 8 : p == 'b' ? 2 : 0;
+        if (prefixed && (base == 0 || base == prefixed)) { base = prefixed; first += 2; if (first < last && s[first] == '_') ++first; }
+    }
+    if (base == 0) {
+        base = 10;
+        if (last - first > 1 && s[first] == '0') {   // int("010", 0) is an error in Python
+            for (std::size_t i = first; i < last; ++i) if (s[i] != '0' && s[i] != '_') return bad();
+        }
+    }
+    std::string digits;
+    for (std::size_t i = first; i < last; ++i) {
+        if (s[i] == '_') {
+            if (i == first || i + 1 == last || s[i + 1] == '_') return bad();
+            continue;
+        }
+        digits += s[i];
+    }
+    if (digits.empty()) return bad();
+    unsigned long long magnitude = 0;
+    const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), magnitude, static_cast<int>(base));
+    if (parsed.ptr != digits.data() + digits.size()) {
+        if (parsed.ec == std::errc::result_out_of_range)
+            fail("OverflowError", "'" + s + "' is out of range for this integer type");
+        return bad();
+    }
+    if (parsed.ec != std::errc()) return bad();
+    if (negative) {
+        if (magnitude > static_cast<unsigned long long>(std::numeric_limits<long long>::max()) + 1ULL)
+            fail("OverflowError", "'" + s + "' is out of range for this integer type");
+        const long long v = magnitude == static_cast<unsigned long long>(std::numeric_limits<long long>::max()) + 1ULL
+            ? std::numeric_limits<long long>::lowest() : -static_cast<long long>(magnitude);
+        if (!std::in_range<R>(v)) fail("OverflowError", "'" + s + "' is out of range for this integer type");
+        return static_cast<R>(v);
+    }
+    if (!std::in_range<R>(magnitude)) fail("OverflowError", "'" + s + "' is out of range for this integer type");
+    return static_cast<R>(magnitude);
+}
+
 template<class T>
 double to_double(const T& value) {
     if constexpr (is_text<T>) {
@@ -458,11 +515,14 @@ constexpr auto mod(A a, B b) {
     }
 }
 
+// a ** b: int ** non-negative int is an exact integer (OverflowError if it does not fit);
+// a float operand makes the result a float, as in Python.
 template<class A, class B>
-long long power(A a, B b) {
+auto power(A a, B b) {
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
-        if (b < 0)
-            return static_cast<long long>(std::pow(static_cast<double>(a), static_cast<double>(b)));
+        if (b < 0)   // Python gives a float here; the static result type is an integer
+            fail("ValueError", "an integer raised to a negative integer power is a float; "
+                               "write the base as a float, e.g. 2.0 ** n");
         using U = std::make_unsigned_t<std::common_type_t<A, B>>;
         U exponent = static_cast<U>(b);
         long long result = 1;
@@ -496,8 +556,252 @@ long long power(A a, B b) {
         }
         return result;
     } else {
-        return static_cast<long long>(std::pow(a, b));
+        return std::pow(static_cast<double>(a), static_cast<double>(b));
     }
+}
+
+// round(x): the nearest integer, ties to even (round(2.5) == 2, round(-0.5) == 0), as an int
+template<class T>
+long long py_round(T x) {
+    if constexpr (std::is_integral_v<T>) {
+        return static_cast<long long>(x);
+    } else {
+        const double v = static_cast<double>(x);
+        if (std::isnan(v)) fail("ValueError", "cannot convert float NaN to integer");
+        if (std::isinf(v)) fail("OverflowError", "cannot convert float infinity to integer");
+        double r = std::floor(v);
+        const double diff = v - r;
+        if (diff > 0.5 || (diff == 0.5 && std::fmod(r, 2.0) != 0.0)) r += 1.0;
+        if (r < -9223372036854775808.0 || r >= 9223372036854775808.0)
+            fail("OverflowError", "round() result does not fit in a 64-bit integer");
+        return static_cast<long long>(r);
+    }
+}
+
+// round(x, n): x rounded to n decimal places. Like Python, a float is rounded on its exact
+// binary value, ties to even (round(2.675, 2) == 2.67 because 2.675 is stored as 2.67499...).
+// An int stays an int; a negative n rounds to tens, hundreds, ... (round(1250, -2) == 1200).
+template<class T, class N>
+auto py_round(T x, N ndigits_in) {
+    const long long ndigits = static_cast<long long>(ndigits_in);
+    if constexpr (std::is_integral_v<T>) {
+        long long value = static_cast<long long>(x);
+        if (ndigits >= 0) return value;
+        if (ndigits < -18) return 0LL;
+        long long p = 1;
+        for (long long i = 0; i < -ndigits; ++i) p *= 10;
+        long long q = value / p, r = value % p;
+        if (r < 0) { r += p; --q; }                       // floor division
+        if (2 * r > p || (2 * r == p && (q % 2 != 0))) ++q;   // ties to even
+        return q * p;
+    } else {
+        const double v = static_cast<double>(x);
+        if (!std::isfinite(v) || v == 0.0) return v;
+        if (ndigits >= 0) {
+            if (ndigits > 320) return v;
+            const int digits = static_cast<int>(ndigits);
+            // printf rounds the exact binary value, ties to even: Python's rule
+            const int size = std::snprintf(nullptr, 0, "%.*f", digits, v);
+            std::string text(static_cast<std::size_t>(size) + 1, '\0');
+            std::snprintf(text.data(), text.size(), "%.*f", digits, v);
+            return std::strtod(text.c_str(), nullptr);
+        }
+        if (ndigits < -308) return 0.0 * v;
+        const double p = std::pow(10.0, static_cast<double>(-ndigits));
+        const double y = v / p;
+        double r = std::floor(y);
+        const double diff = y - r;
+        if (diff > 0.5 || (diff == 0.5 && std::fmod(r, 2.0) != 0.0)) r += 1.0;
+        return r * p;
+    }
+}
+
+// a is b: the same object. Pointers are compared; for anything else both names must
+// refer to the same variable (a copy is a different object, as in Python).
+template<class A, class B>
+bool is_same_object(const A& a, const B& b) {
+    if constexpr (std::is_pointer_v<A> && std::is_pointer_v<B>)
+        return static_cast<const void*>(a) == static_cast<const void*>(b);
+    else if constexpr (std::is_null_pointer_v<A> || std::is_null_pointer_v<B>)
+        return false;
+    else
+        return static_cast<const void*>(std::addressof(a)) == static_cast<const void*>(std::addressof(b));
+}
+
+// A list copy of any collection; a str becomes the list of its characters (sorted("cab")).
+template<class C>
+auto as_list(const C& c) {
+    if constexpr (is_text<C>) {
+        const std::string s(c);
+        return std::vector<char>(s.begin(), s.end());
+    } else if constexpr (is_vector_v<C>) {
+        return plain_t<C>(c);
+    } else {
+        return std::vector<std::decay_t<decltype(*std::begin(c))>>(std::begin(c), std::end(c));
+    }
+}
+
+// a, b = xs: a list must hold exactly as many values as there are names
+inline void check_unpack(std::size_t got, std::size_t expected) {
+    if (got < expected)
+        fail("ValueError", "not enough values to unpack (expected " + std::to_string(expected) + ", got " +
+                           std::to_string(got) + ")");
+    if (got > expected)
+        fail("ValueError", "too many values to unpack (expected " + std::to_string(expected) + ")");
+}
+
+// del xs[i] (negative i counts from the end) and del d[key]
+template<class C, class K>
+void del_item(C& container, const K& key) {
+    if constexpr (requires { typename plain_t<C>::mapped_type; }) {
+        auto it = container.find(key);
+        if (it == container.end()) fail("KeyError", to_repr(key));
+        container.erase(it);
+    } else {
+        const auto n = static_cast<long long>(container.size());
+        long long i = static_cast<long long>(key);
+        if (i < 0) i += n;
+        if (i < 0 || i >= n) fail("IndexError", "list assignment index out of range");
+        container.erase(container.begin() + i);
+    }
+}
+
+// ---- slices: xs[start:stop:step] ----
+
+// The positions a slice selects, with CPython's rules (PySlice_AdjustIndices): negative
+// bounds count from the end, out-of-range bounds are clipped, a step of 0 is an error.
+struct slice_range {
+    long long start, stop, step;
+    std::size_t count;
+};
+
+inline slice_range slice_indices(std::size_t size, long long start, long long stop, long long step, int flags) {
+    if (step == 0) fail("ValueError", "slice step cannot be zero");
+    const long long len = static_cast<long long>(size);
+    const auto adjust = [&](long long v, bool given, long long fallback) {
+        if (!given) return fallback;
+        if (v < 0) {
+            v += len;
+            if (v < 0) v = step < 0 ? -1 : 0;
+        }
+        else if (v >= len) {
+            v = step < 0 ? len - 1 : len;
+        }
+        return v;
+    };
+    slice_range r;
+    r.step = step;
+    r.start = adjust(start, (flags & 1) != 0, step < 0 ? len - 1 : 0);
+    r.stop = adjust(stop, (flags & 2) != 0, step < 0 ? -1 : len);
+    if (step > 0) r.count = r.start < r.stop ? static_cast<std::size_t>((r.stop - r.start - 1) / step + 1) : 0;
+    else r.count = r.stop < r.start ? static_cast<std::size_t>((r.start - r.stop - 1) / -step + 1) : 0;
+    return r;
+}
+
+// xs[1:3], s[::-1]: a new list / str
+template<class S>
+auto slice(const S& seq, long long start, long long stop, long long step, int flags) {
+    if constexpr (is_text<S>) {
+        const std::string text(seq);
+        const slice_range r = slice_indices(text.size(), start, stop, step, flags);
+        std::string out;
+        out.reserve(r.count);
+        for (std::size_t k = 0; k < r.count; ++k) out += text[static_cast<std::size_t>(r.start + static_cast<long long>(k) * r.step)];
+        return out;
+    } else {
+        const slice_range r = slice_indices(seq.size(), start, stop, step, flags);
+        plain_t<S> out;
+        out.reserve(r.count);
+        for (std::size_t k = 0; k < r.count; ++k) out.push_back(seq[static_cast<std::size_t>(r.start + static_cast<long long>(k) * r.step)]);
+        return out;
+    }
+}
+
+// xs[1:3] = values: with step 1 the slice is replaced and the list may grow or shrink;
+// an extended slice (xs[::2] = ...) needs exactly as many values as it selects.
+template<class S, class V>
+void slice_assign(S& seq, long long start, long long stop, long long step, int flags, const V& values) {
+    using E = typename plain_t<S>::value_type;
+    const std::vector<E> items(std::begin(values), std::end(values));   // values may be seq itself
+    const slice_range r = slice_indices(seq.size(), start, stop, step, flags);
+    if (step == 1) {
+        const long long lo = r.start, hi = std::max(r.start, r.stop);
+        seq.erase(seq.begin() + lo, seq.begin() + hi);
+        seq.insert(seq.begin() + lo, items.begin(), items.end());
+        return;
+    }
+    if (items.size() != r.count)
+        fail("ValueError", "attempt to assign sequence of size " + std::to_string(items.size()) +
+                           " to extended slice of size " + std::to_string(r.count));
+    for (std::size_t k = 0; k < r.count; ++k)
+        seq[static_cast<std::size_t>(r.start + static_cast<long long>(k) * r.step)] = items[k];
+}
+
+// del xs[1:3]
+template<class S>
+void slice_delete(S& seq, long long start, long long stop, long long step, int flags) {
+    const slice_range r = slice_indices(seq.size(), start, stop, step, flags);
+    if (r.count == 0) return;
+    if (step == 1) {
+        seq.erase(seq.begin() + r.start, seq.begin() + r.stop);
+        return;
+    }
+    std::vector<bool> drop(seq.size(), false);
+    for (std::size_t k = 0; k < r.count; ++k) drop[static_cast<std::size_t>(r.start + static_cast<long long>(k) * r.step)] = true;
+    std::size_t write = 0;
+    for (std::size_t read = 0; read < seq.size(); ++read)
+        if (!drop[read]) {
+            if (write != read) seq[write] = std::move(seq[read]);
+            ++write;
+        }
+    seq.erase(seq.begin() + static_cast<long long>(write), seq.end());
+}
+
+// ---- Python sequence operators (std::vector has no + or *) ----
+
+// list + list: a new list holding both
+template<class A, class B>
+auto seq_concat(const A& a, const B& b) {
+    using E = std::common_type_t<typename plain_t<A>::value_type, typename plain_t<B>::value_type>;
+    std::vector<E> out;
+    out.reserve(a.size() + b.size());
+    out.insert(out.end(), a.begin(), a.end());
+    out.insert(out.end(), b.begin(), b.end());
+    return out;
+}
+
+// list * n and str * n: n copies one after another (empty when n <= 0)
+template<class S, class N>
+auto seq_repeat(const S& seq, N count) {
+    static_assert(std::is_integral_v<N>, "a sequence can only be repeated an integer number of times");
+    const std::size_t n = count > 0 ? static_cast<std::size_t>(count) : 0;
+    if constexpr (is_text<S>) {
+        const std::string part(seq);
+        std::string out;
+        out.reserve(part.size() * n);
+        for (std::size_t i = 0; i < n; ++i) out += part;
+        return out;
+    } else {
+        const plain_t<S> part(seq);   // a copy: xs = xs * 2 must not read what it writes
+        plain_t<S> out;
+        out.reserve(part.size() * n);
+        for (std::size_t i = 0; i < n; ++i) out.insert(out.end(), part.begin(), part.end());
+        return out;
+    }
+}
+
+// xs += items: extend xs in place (items may be xs itself)
+template<class A, class B>
+A& seq_extend(A& a, const B& b) {
+    if constexpr (std::is_same_v<plain_t<A>, plain_t<B>>) {
+        if (static_cast<const void*>(&a) == static_cast<const void*>(&b)) {
+            const plain_t<B> copy(b);
+            a.insert(a.end(), copy.begin(), copy.end());
+            return a;
+        }
+    }
+    a.insert(a.end(), std::begin(b), std::end(b));
+    return a;
 }
 
 template<class T>
@@ -1127,7 +1431,9 @@ decltype(auto) py_items(T&& obj, A&&... args) {
 }
 template<class T, class... A>
 decltype(auto) py_update(T&& obj, A&&... args) {
-    if constexpr (is_map_v<T> && sizeof...(A) == 1) {
+    if constexpr (is_set_v<T> && sizeof...(A) == 1) {   // s.update(items): add every item
+        (obj.insert(std::begin(args), std::end(args)), ...);
+    } else if constexpr (is_map_v<T> && sizeof...(A) == 1) {
         for (const auto& kv : (args, ...)) obj.insert_or_assign(kv.first, kv.second);
     }
     PYCPP_OR_MEMBER(update)
@@ -1153,6 +1459,64 @@ decltype(auto) py_discard(T&& obj, A&&... args) {
     PYCPP_OR_MEMBER(discard)
 }
 
+// ---- set algebra: a.union(b) / a | b, a.issubset(b) / a <= b, ... ----
+// The argument may be any collection (Python accepts any iterable); the result is a set.
+// (No member fallback for these: `union` is a C++ keyword.)
+template<class T, class B>
+auto py_union(const T& a, const B& b) {
+    static_assert(is_set_v<T>, "union() needs a set");
+    plain_t<T> out(a);
+    out.insert(std::begin(b), std::end(b));
+    return out;
+}
+template<class T, class B>
+auto py_intersection(const T& a, const B& b) {
+    static_assert(is_set_v<T>, "intersection() needs a set");
+    const plain_t<T> other(std::begin(b), std::end(b));
+    plain_t<T> out;
+    for (const auto& x : a) if (other.count(x)) out.insert(x);
+    return out;
+}
+template<class T, class B>
+auto py_difference(const T& a, const B& b) {
+    static_assert(is_set_v<T>, "difference() needs a set");
+    const plain_t<T> other(std::begin(b), std::end(b));
+    plain_t<T> out;
+    for (const auto& x : a) if (!other.count(x)) out.insert(x);
+    return out;
+}
+template<class T, class B>
+auto py_symmetric_difference(const T& a, const B& b) {
+    static_assert(is_set_v<T>, "symmetric_difference() needs a set");
+    const plain_t<T> other(std::begin(b), std::end(b));
+    plain_t<T> out;
+    for (const auto& x : a) if (!other.count(x)) out.insert(x);
+    for (const auto& x : other) if (!a.count(x)) out.insert(x);
+    return out;
+}
+template<class T, class B>
+bool py_issubset(const T& a, const B& b) {
+    static_assert(is_set_v<T>, "issubset() needs a set");
+    const plain_t<T> other(std::begin(b), std::end(b));
+    for (const auto& x : a) if (!other.count(x)) return false;
+    return true;
+}
+template<class T, class B>
+bool py_issuperset(const T& a, const B& b) {
+    static_assert(is_set_v<T>, "issuperset() needs a set");
+    for (const auto& x : b) if (!a.count(x)) return false;
+    return true;
+}
+template<class T, class B>
+bool py_isdisjoint(const T& a, const B& b) {
+    static_assert(is_set_v<T>, "isdisjoint() needs a set");
+    for (const auto& x : b) if (a.count(x)) return false;
+    return true;
+}
+template<class T, class B>
+bool py_is_proper_subset(const T& a, const B& b) { return a.size() < b.size() && py_issubset(a, b); }
+template<class T, class B>
+bool py_is_proper_superset(const T& a, const B& b) { return a.size() > b.size() && py_issuperset(a, b); }
 #undef PYCPP_OR_MEMBER
 #undef PYCPP_STR_TRANSFORM
 #undef PYCPP_STR_TEST
@@ -1412,6 +1776,90 @@ bool is_instance(const V& value) {
         return dynamic_cast<const T*>(&value) != nullptr;
     } else {
         return std::is_base_of_v<T, V> || std::is_same_v<T, V>;
+    }
+}
+
+// "{} costs {:.2f} ({0!r})".format(name, price): Python's str.format with automatic or
+// numbered fields, !r / !s conversions and the same format specs as f-strings.
+template<class V>
+std::string format_field(const V& value, char conversion, const std::string& spec) {
+    if (conversion == 'r' || conversion == 'a') return format_spec(to_repr(value), spec);
+    if (conversion == 's') return format_spec(to_str(value), spec);
+    return format_spec(value, spec);
+}
+
+// One argument of str.format, type-erased: its address and the function that formats it
+struct format_arg {
+    const void* value;
+    std::string (*format)(const void*, char, const std::string&);
+};
+
+template<class V>
+std::string format_erased(const void* value, char conversion, const std::string& spec) {
+    return format_field(*static_cast<const V*>(value), conversion, spec);
+}
+
+template<class T, class... A>
+decltype(auto) py_format(T&& obj, A&&... args) {
+    if constexpr (is_text<T>) {
+        const std::string fmt(obj);
+        // (one extra entry, so the array is never empty)
+        const format_arg fields[] = { format_arg{ std::addressof(args), &format_erased<plain_t<A>> }...,
+                                      format_arg{ nullptr, nullptr } };
+        constexpr std::size_t field_count = sizeof...(A);
+        std::string out;
+        std::size_t next_auto = 0;
+        bool automatic = false, manual = false;
+        for (std::size_t i = 0; i < fmt.size(); ++i) {
+            const char c = fmt[i];
+            if (c == '}') {
+                if (i + 1 < fmt.size() && fmt[i + 1] == '}') { out += '}'; ++i; continue; }
+                fail("ValueError", "Single '}' encountered in format string");
+            }
+            if (c != '{') { out += c; continue; }
+            if (i + 1 < fmt.size() && fmt[i + 1] == '{') { out += '{'; ++i; continue; }
+            const std::size_t close = fmt.find('}', i + 1);
+            if (close == std::string::npos) fail("ValueError", "Single '{' encountered in format string");
+            const std::string field = fmt.substr(i + 1, close - i - 1);
+            i = close;
+            std::size_t name_end = field.find_first_of("!:");
+            if (name_end == std::string::npos) name_end = field.size();
+            const std::string name = field.substr(0, name_end);
+            char conversion = 0;
+            std::string spec;
+            std::size_t rest = name_end;
+            if (rest < field.size() && field[rest] == '!') {
+                if (rest + 1 >= field.size() || std::string("rsa").find(field[rest + 1]) == std::string::npos)
+                    fail("ValueError", "Unknown conversion specifier in format string");
+                conversion = field[rest + 1];
+                rest += 2;
+                if (rest < field.size() && field[rest] != ':')
+                    fail("ValueError", "expected ':' after conversion specifier");
+            }
+            if (rest < field.size()) spec = field.substr(rest + 1);
+            std::size_t index = 0;
+            if (name.empty()) {
+                if (manual) fail("ValueError", "cannot switch from manual field specification to automatic field numbering");
+                automatic = true;
+                index = next_auto++;
+            } else if (name.find_first_not_of("0123456789") == std::string::npos) {
+                if (automatic) fail("ValueError", "cannot switch from automatic field numbering to manual field specification");
+                manual = true;
+                index = static_cast<std::size_t>(std::stoull(name));
+            } else {
+                fail("KeyError", "'" + name + "'");
+            }
+            if (index >= field_count)
+                fail("IndexError", "Replacement index " + std::to_string(index) + " out of range for positional args tuple");
+            out += fields[index].format(fields[index].value, conversion, spec);
+        }
+        return out;
+    } else if constexpr (requires { obj.format(std::forward<A>(args)...); }) {
+        return obj.format(std::forward<A>(args)...);
+    } else if constexpr (requires { obj->format(std::forward<A>(args)...); }) {
+        return obj->format(std::forward<A>(args)...);
+    } else {
+        static_assert(sizeof(T) == 0, "this object has no method 'format'");
     }
 }
 

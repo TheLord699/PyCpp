@@ -204,3 +204,19 @@ void WithStmt::accept(ASTVisitor& visitor) {   // fix.py3:with-accept
 void UnpackStmt::accept(ASTVisitor& visitor) {
     visitor.visit(*this);
 }
+
+void SliceExpr::accept(ASTVisitor& visitor) {
+    visitor.visit(*this);
+}
+
+void DelStmt::accept(ASTVisitor& visitor) {
+    visitor.visit(*this);
+}
+
+void ChainedComparison::accept(ASTVisitor& visitor) {
+    visitor.visit(*this);
+}
+
+void LinkStmt::accept(ASTVisitor& visitor) {
+    visitor.visit(*this);
+}

@@ -1,0 +1,27 @@
+# expect-exit: 0
+# expect-stdout: 2 4 0 2.67 7 4
+# expect-stdout: 1200 1400 -1200 120.0 0.12 -2
+# expect-stdout: 6.25 0.5 1024 -8 9
+# expect-stdout: 255 255 5 -15 1000 35
+# expect-stdout: invalid literal for int() with base 2: '12'
+# expect-stdout: neg: an integer raised to a negative integer power is a float
+# Python semantics of round(), ** and int(text, base). These used to give 3.0 for
+# round(2.5), 3.0 for round(2.675, 2), 6.0 for 2.5 ** 2 and 0 for 2 ** -1.
+def main() -> int:
+    r = round(2.7)                       # an int, as in Python
+    print(round(2.5), round(3.5), round(-0.5), round(2.675, 2), round(7.25), r + 1)
+    print(round(1250, -2), round(1350, -2), round(-1250, -2), round(123.456, -1), round(0.125, 2), round(-2.5))
+    x = 3
+    x **= 2
+    print(2.5 ** 2, 2 ** -1, 2 ** 10, (-2) ** 3, x)
+    print(int("ff", 16), int("0xff", 16), int("0b101", 0), int("-0o17", 0), int("1_000", 10), int(" z ", 36))
+    try:
+        _bad: int = int("12", 2)
+    except ValueError as e:
+        print(e)
+    try:
+        k = -1
+        print(2 ** k)
+    except ValueError as e:
+        print("neg:", e)
+    return 0

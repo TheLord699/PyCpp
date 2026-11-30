@@ -1,0 +1,57 @@
+# expect-exit: 0
+# expect-stdout: hello|2|<hello>|A.TXT
+# expect-stdout: closed a.txt
+# expect-stdout: [log] started
+# expect-stdout: [2, 3]
+# expect-stdout: 42 1005 'yes'
+# expect-no-stderr: error
+# Functions and methods may be named like built-ins (read, close, log, filter, round, ...).
+# A user function shadows the built-in, as in Python; round(2.5) must not call C's ::round.
+class File:
+    def __init__(self, name: str):
+        self.name: str = name
+        self.data: str = ""
+
+    def write(self, s: str) -> void:
+        self.data += s
+
+    def read(self) -> str:
+        return self.data
+
+    def close(self) -> void:
+        print("closed " + self.name)
+
+    def find(self, s: str) -> int:
+        return self.data.find(s)
+
+    def format(self) -> str:
+        return "<" + self.data + ">"
+
+    def title(self) -> str:
+        return self.name.upper()
+
+def log(msg: str) -> void:
+    print("[log] " + msg)
+
+def filter(xs: list[int]) -> list[int]:
+    return [x for x in xs if x > 1]
+
+def round(x: float) -> int:
+    return 42
+
+def id(n: int) -> int:
+    return n + 1000
+
+def repr(flag: bool) -> str:
+    return "'yes'" if flag else "'no'"
+
+def main() -> int:
+    f = File("a.txt")
+    f.write("hello")
+    print(f.read() + "|" + str(f.find("ll")) + "|" + f.format() + "|" + f.title())
+    f.close()
+    log("started")
+    kept = filter([1, 2, 3])
+    print(kept)
+    print(round(2.5), id(5), repr(True))
+    return 0

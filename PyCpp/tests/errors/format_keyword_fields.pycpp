@@ -1,0 +1,6 @@
+# expect-exit: 1
+# expect-stderr: error[E0106]: str.format() supports positional fields only
+# expect-stderr: use an f-string
+def main() -> int:
+    print("{n}".format(n=1))
+    return 0

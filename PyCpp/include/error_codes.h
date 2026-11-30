@@ -53,8 +53,10 @@ inline const CodeInfo* codeTable(size_t& count) {
         {"E0008", "invalid-assignment-target", "the left side of '=' cannot be assigned to",
          "Only a variable, a member (a.b), an element (a[i]) or a dereference (*p) can be\n"
          "assigned to. `f() = 1` and `1 = x` are errors."},
-        {"E0009", "chained-comparison", "chained comparisons are not supported",
-         "`a < b < c` is not supported. Write `a < b and b < c`."},
+        {"E0009", "chained-comparison", "chained comparisons were not supported (no longer reported)",
+         "Older PyCPP versions rejected `a < b < c`. Chained comparisons are now supported and\n"
+         "behave as in Python: each operand is evaluated once and evaluation stops at the\n"
+         "first comparison that is false. This code is no longer reported."},
         {"E0010", "literal-out-of-range", "an integer literal does not fit in 64 bits",
          "Integer literals up to 9223372036854775807 are supported. Literals that do not fit\n"
          "in `int` have type i64. Use a float literal for larger magnitudes."},
@@ -129,8 +131,9 @@ inline const CodeInfo* codeTable(size_t& count) {
          "PyCPP did not detect a problem but the C++ compiler did. Re-run with --verbose to see\n"
          "the compiler output. If the PyCPP code is valid, this is a PyCPP bug."},
         {"E0205", "link-failed", "linking failed, or a C++ header is missing",
-         "A function from a C/C++ library is used but the library is not linked (pass it with\n"
-         "--linker-flags \"-l<name>\"), or a `use <header>` names a header that is not installed."},
+         "A function from a C/C++ library is used but the library is not linked, a library named\n"
+         "in a `link \"name\"` line is not installed, or a `use <header>` names a header that is\n"
+         "not installed. Link a library by adding `link \"name\"` to the file that uses it."},
 
         // ---- command line (E03xx) ----
         {"E0301", "bad-option", "an unknown or incomplete command-line option",

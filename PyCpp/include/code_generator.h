@@ -31,6 +31,7 @@ private:
     ClassDef* current_class;
     std::map<std::string, std::string> imported_modules; // module name -> its C++ namespace ("" for a bare package prefix)
     std::string module_namespace;                        // namespace this module's code is wrapped in
+    std::set<std::string> shadowed_builtins;             // user functions named like a built-in (def log)
 
     // Declared types of the variables currently in scope (innermost scope last).
     // Used to decide things the syntax alone cannot tell, such as '.' vs '->'.
@@ -68,6 +69,9 @@ private:
     bool isModuleExpr(Expr* expr);   // graphics, graphics.shapes, or an alias
     std::string moduleNamespaceOf(Expr* expr);   // C++ namespace of the module an expression names
     std::string exprToString(Expr* expr);
+    void generateSliceBounds(SliceExpr* slice);
+    void generateIterable(Expr* e);           // what a loop or builtin iterates over
+    std::string iterableToString(Expr* e);
     bool usesSelf(Expr* expr);
     void generateTemplateHeader(const std::vector<std::string>& params);
     void generateParameters(FunctionDef* func, bool include_defaults);
@@ -137,6 +141,7 @@ public:
     void visit(ImportStmt& node) override;
     void visit(UseStmt& node) override;
     void visit(DeferStmt& node) override;
+    void visit(DelStmt& node) override;
     void visit(MatchStmt& node) override;
     void visit(TryStmt& node) override;
     void visit(RaiseStmt& node) override;

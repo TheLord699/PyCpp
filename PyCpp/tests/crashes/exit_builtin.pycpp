@@ -1,0 +1,11 @@
+# expect-exit: 4
+# expect-no-stderr: error
+# exit(code) ends the program with that code. It used to fail to compile when nothing else
+# pulled in <cstdlib> (no print() here on purpose). A path ending in exit() needs no return.
+def check(n: int) -> int:
+    if n > 0:
+        return n
+    exit(4)
+
+def main() -> int:
+    return check(0)

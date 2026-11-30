@@ -1,0 +1,14 @@
+# expect-exit: 0
+# expect-stdout: [util] a
+# expect-stdout: 42
+# expect-stdout: [util] b
+# `from m import log, round` imports functions named like built-ins; the imported
+# functions are called, not the built-ins.
+from lib.logging_util import log, round
+import lib.logging_util as lu
+
+def main() -> int:
+    print(log("a"))
+    print(round(2.5))
+    print(lu.log("b"))
+    return 0

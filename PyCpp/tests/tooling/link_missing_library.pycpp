@@ -1,0 +1,8 @@
+# expect-exit: 1
+# expect-stderr: error[E0205]: linking failed: cannot find the library 'pycpp_test_missing_library
+# `link "name"` links a library without --linker-flags; a library that does not exist is
+# reported by name.
+link "pycpp_test_missing_library"
+
+def main() -> int:
+    return 0

@@ -19,6 +19,7 @@ private:
         int line = 0, column = 0;   // [fix2] where it was declared
         bool used = false;          // mentioned after its declaration
         bool is_var = false;        // a local variable (candidate for the unused warning)
+        bool builtin = false;       // pre-declared by PyCPP; a user definition may shadow it
     };
 
     struct FunctionSymbol {
@@ -98,6 +99,7 @@ private:
     void checkSuper(CallExpr* super_call);
     void bindExtendedArguments(CallExpr* call, const std::string& what, const FunctionSymbol& fs);   // fix.py3:bind-decl
     bool isSuperCall(Expr* expr);
+    void adoptSequenceType(Expr* value, const std::string& target_type);
     void checkIntegerTarget(Expr* value, const std::string& target_type, const std::string& what);
 
     // `x = value` with no declaration in scope declares x (type inference)
@@ -123,6 +125,7 @@ private:
     void analyzeReturnStmt(ReturnStmt* return_stmt);
 
     void analyzeDeferStmt(DeferStmt* d);
+    void analyzeDelStmt(DelStmt* d);
     void analyzeMatchStmt(MatchStmt* m);
     void analyzeTryStmt(TryStmt* t);
     void analyzeRaiseStmt(RaiseStmt* r);

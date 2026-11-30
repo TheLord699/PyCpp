@@ -1,0 +1,26 @@
+# expect-exit: 0
+# expect-stdout: NAME Ann
+# expect-stdout: 6
+# expect-stdout: 2.5 1.5
+# expect-stdout: not enough values to unpack (expected 2, got 1)
+# expect-stdout: too many values to unpack (expected 2)
+# Unpacking a list into names (a, b = s.split("=")): the length is checked at run time.
+def main() -> int:
+    key, value = "name=Ann".split("=")
+    print(key.upper(), value)
+    x, y, z = [1, 2, 3]
+    print(x + y + z)
+    nums: list[float] = [1.5, 2.5]
+    a, b = nums
+    a, b = b, a
+    print(a, b)
+    try:
+        p, q = "lonely".split(",")
+        print(p, q)
+    except ValueError as e:
+        print(e)
+    try:
+        _p, _q = [1, 2, 3]
+    except ValueError as e:
+        print(e)
+    return 0

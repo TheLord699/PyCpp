@@ -278,16 +278,70 @@ std::string CompilerBackend::objectExtension(CompilerKind kind) {
 }
 
 std::string CompilerBackend::buildObjectCommand(CompilerKind kind, const std::string& cppFile,
-    const std::string& objFile, const std::string& includeDir, bool optimize) {
+    const std::string& objFile, const std::string& includeDir, bool optimize, const std::string& pch) {
     if (resolve(kind) == CompilerKind::Msvc) {
         return std::string("cl /c /EHsc /std:c++") + kCppStandard + " " + quoteArgWindows(cppFile) +
                " /Fo" + quoteArgWindows(objFile) + (optimize ? " /O2" : "") + " /nologo";
     }
-    std::string command = std::string(resolve(kind) == CompilerKind::Clang ? "clang++ -std=c++" : "g++ -std=c++") +
+    const bool clang = resolve(kind) == CompilerKind::Clang;
+    std::string command = std::string(clang ? "clang++ -std=c++" : "g++ -std=c++") +
                           kCppStandard + " -c " + quoteArg(cppFile) + " -o " + quoteArg(objFile) +
                           " -iquote " + quoteArg(includeDir);
     if (optimize) command += " -O2";
+    // The runtime's include guard turns the generated `#include "pycpp_runtime.h"` into a no-op
+    // (-Winvalid-pch: g++ silently ignores a .gch it cannot use; the driver watches for this)
+    if (!pch.empty()) command += (clang ? " -include-pch " : " -Winvalid-pch -include ") + quoteArg(pch);
     return command;
+}
+
+std::string CompilerBackend::libraryArguments(CompilerKind kind, const std::vector<std::string>& libraries) {
+    const bool msvc = resolve(kind) == CompilerKind::Msvc;
+    std::string args;
+    for (const auto& lib : libraries) {
+        const std::string ext = toLower(std::filesystem::path(lib).extension().string());
+        const bool file = ext == ".a" || ext == ".lib" || ext == ".so" || ext == ".dylib" || ext == ".o" ||
+                          ext == ".obj" || lib.find('/') != std::string::npos || lib.find('\\') != std::string::npos;
+        if (file) args += " " + (msvc ? quoteArgWindows(lib) : quoteArg(lib));
+        else if (lib.rfind("framework:", 0) == 0) { if (!msvc) args += " -framework " + quoteArg(lib.substr(10)); }
+        else args += msvc ? " " + quoteArgWindows(lib + ".lib") : " -l" + quoteArg(lib);
+    }
+    return args.empty() ? args : args.substr(1);
+}
+
+bool CompilerBackend::supportsPch(CompilerKind kind) {
+    const CompilerKind k = resolve(kind);
+    return k == CompilerKind::Gcc || k == CompilerKind::Clang;
+}
+
+std::string CompilerBackend::pchFileName(CompilerKind kind, const std::string& header) {
+    return header + (resolve(kind) == CompilerKind::Clang ? ".pch" : ".gch");
+}
+
+std::string CompilerBackend::buildPchCommand(CompilerKind kind, const std::string& header,
+    const std::string& output, bool optimize) {
+    // Same language flags as buildObjectCommand: a precompiled header is only used by
+    // compilations with matching options.
+    std::string command = std::string(resolve(kind) == CompilerKind::Clang ? "clang++ -std=c++" : "g++ -std=c++") +
+                          kCppStandard + " -x c++-header " + quoteArg(header) + " -o " + quoteArg(output);
+    if (optimize) command += " -O2";
+    return command;
+}
+
+std::string CompilerBackend::pchArgument(CompilerKind kind, const std::string& header) {
+    return resolve(kind) == CompilerKind::Clang ? pchFileName(kind, header) : header;
+}
+
+int CompilerBackend::runCapture(const std::string& command, std::vector<std::string>& output) {
+    return runCommand(command + " 2>&1", [&](const std::string& line) { output.push_back(line); });
+}
+
+std::string CompilerBackend::versionText(CompilerKind kind) {
+    const CompilerKind k = resolve(kind);
+    if (k != CompilerKind::Gcc && k != CompilerKind::Clang) return "";
+    std::vector<std::string> lines;
+    if (runCapture(k == CompilerKind::Clang ? "clang++ --version" : "g++ --version", lines) != 0 || lines.empty())
+        return "";
+    return lines.front();
 }
 
 std::string CompilerBackend::buildLinkCommand(CompilerKind kind, const std::vector<std::string>& objFiles,
@@ -385,7 +439,8 @@ bool CompilerBackend::build(CompilerKind kind, const BuildRequest& request, bool
                 index = pending[next++];
             }
             const BuildUnit& unit = request.units[index];
-            const std::string command = buildObjectCommand(kind, unit.cppFile, unit.objFile, request.includeDir, request.optimize);
+            const std::string command = buildObjectCommand(kind, unit.cppFile, unit.objFile, request.includeDir,
+                                                           request.optimize, request.pch);
             if (verbose) logs[index].push_back("Executing: " + command);
             codes[index] = runCommand(command + " 2>&1", [&](const std::string& line) { logs[index].push_back(line); });
         }

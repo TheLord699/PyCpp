@@ -1,0 +1,6 @@
+# expect-exit: 1
+# expect-stderr: error[E0013]: unknown platform 'amiga' in 'link ... if': expected windows, linux or macos
+link "x" if amiga
+
+def main() -> int:
+    return 0

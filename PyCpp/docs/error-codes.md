@@ -84,10 +84,12 @@ assigned to. `f() = 1` and `1 = x` are errors.
 
 ### E0009 `chained-comparison`
 
-**Chained comparisons are not supported.**
+**Chained comparisons were not supported (no longer reported).**
 
 ```
-`a < b < c` is not supported. Write `a < b and b < c`.
+Older PyCPP versions rejected `a < b < c`. Chained comparisons are now supported and
+behave as in Python: each operand is evaluated once and evaluation stops at the
+first comparison that is false. This code is no longer reported.
 ```
 
 ### E0010 `literal-out-of-range`
@@ -312,8 +314,9 @@ the compiler output. If the PyCPP code is valid, this is a PyCPP bug.
 **Linking failed, or a C++ header is missing.**
 
 ```
-A function from a C/C++ library is used but the library is not linked (pass it with
---linker-flags "-l<name>"), or a `use <header>` names a header that is not installed.
+A function from a C/C++ library is used but the library is not linked, a library named
+in a `link "name"` line is not installed, or a `use <header>` names a header that is
+not installed. Link a library by adding `link "name"` to the file that uses it.
 ```
 
 ## Command-line errors

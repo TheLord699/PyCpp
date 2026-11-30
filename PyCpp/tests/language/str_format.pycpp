@@ -1,0 +1,27 @@
+# expect-exit: 0
+# expect-stdout: 1 and x
+# expect-stdout: a b a
+# expect-stdout: 3.14 |    Ann | 'Ann' | {literal}
+# expect-stdout: 1,234,567 0003.142 ff 101
+# expect-stdout: Hello, Ann! [1, 2] True
+# expect-stdout: Replacement index 1 out of range for positional args tuple
+# expect-stdout: cannot switch from manual field specification to automatic field numbering
+# str.format(): automatic and numbered fields, !r, format specs, {{ }}, and Python's errors.
+def main() -> int:
+    name = "Ann"
+    price = 3.14159
+    print("{} and {}".format(1, "x"))
+    print("{0} {1} {0}".format("a", "b"))
+    print("{:.2f} | {:>6} | {!r} | {{literal}}".format(price, name, name))
+    print("{:,} {:08.3f} {:x} {:b}".format(1234567, price, 255, 5))
+    greeting = "Hello, {}!"
+    print(greeting.format(name), "{}".format([1, 2]), "{}".format(True))
+    try:
+        print("{} {}".format(1))
+    except IndexError as e:
+        print(e)
+    try:
+        print("{0} {}".format(1, 2))
+    except ValueError as e:
+        print(e)
+    return 0

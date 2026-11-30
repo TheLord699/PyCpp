@@ -1,0 +1,11 @@
+# expect-exit: 0
+# expect-stdout: linked
+# `link ... if <platform>` only applies on that platform: libm exists on Linux and macOS,
+# and MSVC (which has no m.lib) skips both lines. The name `link` is still a normal name.
+link "m" if linux
+link "m" if macos
+
+def main() -> int:
+    link = "linked"
+    print(link)
+    return 0

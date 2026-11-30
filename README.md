@@ -23,6 +23,7 @@ Before building PyCPP, make sure you have the following installed:
 - **Git** — to clone the repository.
 - **CMake** — to configure and build the project.
 - **C++ compiler** — GCC (g++), Clang (clang++), or Microsoft Visual C++ (MSVC).
+- **Python 3** (optional) — only needed to run the regression tests (`PyCpp/tests/run_tests.py`).
 
 Make sure your chosen C++ compiler and CMake are accessible through your system PATH.
 
@@ -125,6 +126,8 @@ Hello from PyCPP
 
 PyCPP returns the exit code of the program it executes.
 
+The very first run with GCC or Clang takes a few seconds longer: PyCPP precompiles its runtime header once and reuses it from then on (see [Precompiled runtime header](#154-precompiled-runtime-header)).
+
 ## 6. Compiler selection
 
 You can explicitly choose which C++ compiler PyCPP uses:
@@ -158,6 +161,7 @@ If the selected compiler cannot be found, PyCPP reports an error rather than sil
 - Python-like imports and modules.
 - Flexible function argument passing.
 - Native classes, structs, and inheritance.
+- Fast rebuilds: a precompiled runtime header and a per-module object cache.
 
 # **2. Syntax**
 
@@ -185,7 +189,20 @@ Supported syntax:
 - `lambda a, b: a + b` (captures by reference; a lambda that is returned or stored in a member captures by copy).
 - Python methods of `str`, `list`, `dict` and `set` (`s.upper()`, `line.split(",")`, `"-".join(words)`, `xs.pop()`, `d.get(k, 0)`, ...), see [Collections](#9-collections).
 - `super()`: `super().__init__(...)` (as the first statement of `__init__`) and `super().method(...)`, see [Classes](#7-classes-and-object-oriented-programming).
-- `yield`, `async`/`await`, `global` and `nonlocal` are not supported; the error message suggests the PyCPP alternative (`defer` instead of `with`, a list instead of a generator, ...).
+- `yield`, `async`/`await`, `global`, `nonlocal`, the walrus operator `:=` and decorators (`@staticmethod`) are not supported; the error message suggests the PyCPP alternative where there is one (a list instead of a generator, ...).
+- Slicing: `xs[1:3]`, `xs[-2:]`, `s[::-1]`, `xs[::2]` on lists and strings, with Python's rules for negative, missing and out-of-range bounds. Slice assignment `xs[1:3] = [7, 8, 9]` can grow or shrink a list; an extended slice (`xs[::2] = ...`) needs exactly as many values. A step of 0 raises `ValueError`. See [Slicing](#slicing).
+- `del xs[i]`, `del xs[1:3]`, `del d[key]` (several targets: `del d["a"], d["b"]`). A missing key raises `KeyError`, an index out of range `IndexError`.
+- Chained comparisons: `0 <= i < n`, `a < b <= c`. As in Python, each operand is evaluated once and evaluation stops at the first comparison that is false.
+- Sequence operators: `[1] + [2, 3]`, `[0] * n`, `"-" * 40`, `3 * "ab"`, `xs += ys` (extends in place), `s *= 2`.
+- Set operators: `a | b`, `a & b`, `a - b`, `a ^ b`, and `<=` / `<` / `>=` / `>` as subset and superset tests (as in Python, not C++'s lexicographic order).
+- `"{} has {:.1f} hp ({!r})".format(name, hp, name)`: `str.format` with automatic (`{}`) or numbered (`{0}`) fields, `!r` / `!s` and the same format specs as f-strings. Named fields (`{name}`) are not supported; use an f-string.
+- Unpacking a list: `key, value = line.split("=")`. The number of values is checked when the program runs (`ValueError: not enough values to unpack (expected 2, got 1)`).
+- `x is None` / `x is not None` test a pointer; `a is b` is true when both are the same object (the same pointer, or the same variable).
+- `round(x)` rounds half to even and returns an `int` (`round(2.5)` is `2`); `round(x, n)` rounds to `n` decimal places exactly as Python does (`round(2.675, 2)` is `2.67`), and a negative `n` rounds to tens, hundreds, ...
+- `**` with a float operand gives a float (`2.5 ** 2` is `6.25`); `2 ** -1` is `0.5`. An integer raised to a negative integer that is only known when the program runs raises `ValueError` (an integer result cannot hold `0.5`).
+- `int(text, base)`: `int("ff", 16)`, `int("0b101", 0)`, with Python's prefixes and `_` digit separators.
+- `exit(code)` / `quit()` end the program with that exit code.
+- Functions may be named like built-ins (`def log(msg: str)`, `def read(self)`, `def filter(...)`, `from util import round`). As in Python, your definition replaces the built-in in that module.
 - `pycpp` exits with the exit code of the program it ran.
 - `for ...: ... else:` runs the else block when the loop ends without `break` (nested loops each have their own).
 - `**kwargs`: `def f(a: int, *rest: int, **opts: int)` collects extra `name=value` arguments into a `dict[str, int]`; `f(1, 2, x=3)` and `f(1, **d)` both work. Parameters before `*args` / `**kwargs` cannot be skipped when those receive values.
@@ -222,6 +239,12 @@ def main() -> int:
 
 The compiler automatically handles C++ syntax generation.
 
+### Reserved words
+
+Besides Python's keywords, these words are reserved and cannot be used as variable, parameter or function names: `struct`, `use`, `template`, `typename`, `constexpr`, `unsafe`, `defer`, `match`, `case`, `void`, `auto`, `char`, `double`, `string`, `vector`, `array`, `NoneType`, `exec`, `eval`, `compile`, and the type names `int`, `float`, `bool`, `str`, `list`, `dict`, `set`, `tuple`, `i32`, `i64`, `f32`, `f64`.
+
+Names of built-in functions (`len`, `max`, `log`, `read`, `format`, `id`, ...) are **not** reserved: they can be used for variables, parameters, functions and methods.
+
 # **3. Type System**
 
 PyCPP is fully statically typed.
@@ -242,15 +265,21 @@ Supported types:
 | `f32`    | `float`        |
 | `f64`    | `double`       |
 | `bool`   | `bool`         |
+| `char`   | `char`         |
 | `str`    | `std::string`  |
+| `void`   | `void` (return type) |
+
+`float` is a 32-bit C++ `float`, and a float literal assigned without a type (`ratio = 0.5`) makes a `float`. Use `double` (or `f64`) when you need Python's 64-bit precision: `ratio: double = 0.1`.
 
 Additional types:
 
 - `list[T]` — `std::vector<T>`.
 - `dict[K, V]` — `std::map<K, V>`.
 - `set[T]` — `std::set<T>`.
+- `tuple[A, B, ...]` — `std::tuple<A, B, ...>`.
 - `*T` — pointer to T.
 - `&T` — reference to T.
+- `const &T` — immutable reference to T.
 
 Type safety is enforced at compile time. Initialising a variable, assigning, or returning a value of an incompatible type is a **compile error** and stops the build. Arithmetic types convert implicitly, exactly as in C++. Suspicious-but-legal code (for example a mismatched operator) produces a warning and does not stop the build.
 
@@ -400,7 +429,7 @@ Pointers give you direct memory access. Taking an address (`&x`), dereferencing 
 
 Features:
 
-- `mem.alloc()` — allocate memory.
+- `mem.alloc[T](args)` — allocate a `T`, passing `args` to its constructor.
 - `mem.free()` — release memory.
 - Pointer arithmetic.
 - Direct memory manipulation.
@@ -426,18 +455,18 @@ def main() -> int:
 
 Supported:
 
-- `if`
-- `elif`
-- `else`
-- `for`
-- `while`
-- `break`
-- `continue`
-- `return`
+- `if` / `elif` / `else`
+- `for` and `while`, both with an optional `else:` block (runs when the loop ends without `break`)
+- `break`, `continue`, `return`, `pass`
+- `match` / `case`, with alternatives (`case 2 | 3:`) and the wildcard `case _:`
+- `try` / `except` / `else` / `finally` and `raise`
+- `with Resource() as r:` (calls `__enter__` / `__exit__`)
+- `defer statement` (or a `defer:` block): runs when the enclosing scope exits, including on `return`
+- `assert condition, "message"`
+- `del xs[i]`, `del d[key]`, `del xs[a:b]`
+- `unsafe:` blocks
 
-Future enhancements:
-
-- Additional iteration utilities.
+`for x in d` over a dict gives its keys. `for ch in "text"` gives the characters of a string.
 
 # **7. Classes and Object-Oriented Programming**
 
@@ -468,10 +497,11 @@ Features:
 
 - Constructors through `__init__`.
 - Typed instance variables.
-- Methods.
+- Methods. A method overridden in a subclass is called through a base-class pointer too (`show(&b)` with `show(a: *A)` calls `B`'s method).
 - Inheritance.
 - Native C++ class generation.
 - Automatic header management.
+- `__str__` (used by `print`, `str()` and f-strings) and `__enter__` / `__exit__` (for `with`).
 
 ### Calling the base class: `super()`
 
@@ -522,12 +552,21 @@ def main() -> int:
     return 0
 ```
 
-**Generated C++20 from the high-level version (`main.cpp`)**
+**Generated C++20 from the high-level version**
+
+Every module becomes a header (classes, structs, constants and function prototypes, inside a namespace named after the module) and a source file. Shown slightly abridged: without the `#line` directives that map C++ errors back to the `.pycpp` line, and without repeated `#include` lines (`--no-compile` writes the full files):
+
+`main.h`
 
 ```cpp
+#ifndef PYCPP_MAIN_H
+#define PYCPP_MAIN_H
+
 #include <iostream>   // added automatically: print()
 #include <string>     // added automatically: str
 #include <utility>    // added automatically: std::move
+
+namespace pycpp_main {
 
 class Player {
 public:
@@ -542,12 +581,25 @@ public:
     }
 };
 
+}
+
+#endif // PYCPP_MAIN_H
+```
+
+`main.cpp`
+
+```cpp
+#include "main.h"
+#include "pycpp_runtime.h"   // Python semantics: print formatting, exceptions, ...
+
+using namespace pycpp_main;
+
 int main() {
     Player player = Player("Alex", 100);
 
     player.damage(20);
 
-    std::cout << player.health << '\n';
+    std::cout << pycpp::to_str(player.health) << '\n';
 
     return 0;
 }
@@ -570,7 +622,7 @@ Output:
 | `self.health`                           | `this->health`                                        |
 | `def main() -> int:`                    | `int main()`                                          |
 | `player: Player = Player("Alex", 100)`  | `Player player = Player("Alex", 100);`                |
-| `print(player.health)`                  | `std::cout << player.health << '\n';`                 |
+| `print(player.health)`                  | `std::cout << pycpp::to_str(player.health) << '\n';`  |
 | Indentation                             | Braces `{}` and semicolons `;`                        |
 | (nothing)                               | `#include` lines, detected by the Smart Include System |
 
@@ -579,7 +631,8 @@ Notes:
 - Typed `self.x: T` assignments in `__init__` become class members, and are initialised in the constructor's initializer list rather than assigned in its body.
 - A `str` parameter taken by value is moved into the member (`std::move`), so constructing a `Player` costs no extra string copy.
 - Class members are `public` by default, matching Python's attribute access.
-- `print()` writes `'\n'` rather than `std::endl`, so it doesn't force a flush on every call.
+- `print()` writes `'\n'` rather than `std::endl`, so it doesn't force a flush on every call. `pycpp::to_str` formats values the way Python prints them (`True`, `3.0`, `[1, 2]`).
+- The module's declarations live in `namespace pycpp_main`, so two modules can define the same names; `main()` itself stays global.
 
 **Low level — PyCPP (`main_lowlevel.pycpp`)**
 
@@ -608,35 +661,29 @@ def main() -> int:
     return 0
 ```
 
-**Generated C++20 from the low-level version**
+**Generated C++20 from the low-level version** (the class in the header is the same, except for its constructor)
 
 ```cpp
-#include <iostream>
-#include <string>
-
-class Player {
-public:
-    std::string name;
-    int health;
-
+// main_lowlevel.h (inside namespace pycpp_main_lowlevel)
     Player(const std::string& name, int health)
         : name(name), health(health) {}
 
-    void damage(int amount) {
-        this->health -= amount;
-    }
-};
+// main_lowlevel.cpp
+namespace pycpp_main_lowlevel {
 
 void damage_player(Player* player, int amount) {
     player->damage(amount);
 }
 
+}
+
+using namespace pycpp_main_lowlevel;
+
 int main() {
     Player* player = new Player("Alex", 100);
 
     damage_player(player, 20);
-
-    std::cout << player->health << '\n';
+    std::cout << pycpp::to_str(player->health) << '\n';
 
     delete player;
 
@@ -654,7 +701,7 @@ int main() {
 
 Notes:
 
-- The spec only shows `mem.alloc[T]()` with no arguments. Passing constructor arguments (`mem.alloc[Player]("Alex", 100)`) is an assumption made here so the example stays equivalent to the high-level one; the spec would need to define it.
+- `mem.alloc[T](args)` passes its arguments to the constructor (`new T(args)`); `mem.alloc[T]()` default-constructs.
 - Both versions print `80` and behave identically. The low-level one leaves lifetime and access safety to the programmer: forgetting `mem.free` leaks the object, and using `player` after it would be undefined behaviour.
 - The `const &str` constructor parameter copies the string into the member, since a reference can't be moved from the way a by-value parameter can.
 
@@ -690,7 +737,11 @@ PyCPP integrates directly with the C++ STL.
 | ----------- | ---------------- |
 | `list[T]`   | `std::vector<T>` |
 | `dict[K,V]` | `std::map<K,V>`  |
+| `set[T]`    | `std::set<T>`    |
+| `tuple[A,B]`| `std::tuple<A,B>`|
 | `str`       | `std::string`    |
+
+A `dict` is a `std::map`, so it iterates (and prints) in **sorted key order**, not in insertion order as in Python. A `set` is likewise sorted.
 
 Example:
 
@@ -727,16 +778,44 @@ These have Python's behaviour (a user class that defines a method with the same 
 
 | Type   | Methods |
 | ------ | ------- |
-| `str`  | `upper` `lower` `strip` `lstrip` `rstrip` `split` `rsplit` `splitlines` `join` `replace` `find` `rfind` `index` `count` `startswith` `endswith` `isdigit` `isalpha` `isalnum` `isspace` `isupper` `islower` `title` `capitalize` `swapcase` `center` `ljust` `rjust` `zfill` |
+| `str`  | `upper` `lower` `strip` `lstrip` `rstrip` `split` `rsplit` `splitlines` `join` `replace` `find` `rfind` `index` `count` `startswith` `endswith` `isdigit` `isalpha` `isalnum` `isspace` `isupper` `islower` `title` `capitalize` `swapcase` `center` `ljust` `rjust` `zfill` `format` |
 | `list` | `append` `extend` `insert` `pop` `remove` `index` `count` `clear` `sort` `reverse` `copy` |
 | `dict` | `get` `keys` `values` `items` `pop` `update` `clear` `copy` `setdefault` |
-| `set`  | `add` `remove` `discard` `clear` `copy` |
+| `set`  | `add` `remove` `discard` `clear` `copy` `union` `intersection` `difference` `symmetric_difference` `issubset` `issuperset` `isdisjoint` `update` |
 
 `xs.pop()` on an empty list raises `IndexError`, `xs.remove(x)` and `s.index(sub)` raise `ValueError` when nothing is found, and `d.pop(k)` raises `KeyError` for a missing key, as in Python. `d.get(k)` without a default returns the value type's default (`0`, `""`, ...) where Python returns `None`. The C++ members of these types (`size()`, `push_back()`, ...) remain available.
 
-`{1, 2, 3}` is a set literal (`{}` is an empty dict). Indexing a dict with a missing key raises `KeyError`, as in Python; assigning (`d[k] = v`) inserts the key. A class that defines `__str__` can be printed, converted with `str()` and used in f-strings.
+`{1, 2, 3}` is a set literal (`{}` is an empty dict; an empty set is `set()`). Indexing a dict with a missing key raises `KeyError`, as in Python; assigning (`d[k] = v`) inserts the key. A class that defines `__str__` can be printed, converted with `str()` and used in f-strings.
 
-Tuples: `t: tuple[int, str] = (1, "a")`, `return a, b`, `t[0]` (literal index), and unpacking `lo, hi = min_max(xs)` or `a, b = b, a` (new names are declared with the tuple's element types). `print(t)` shows `(1, 'a')`.
+Tuples: `t: tuple[int, str] = (1, "a")`, `return a, b`, `t[0]` (literal index), and unpacking `lo, hi = min_max(xs)` or `a, b = b, a` (new names are declared with the tuple's element types). `print(t)` shows `(1, 'a')`. A list can be unpacked too, `a, b = line.split(",")`; its length is checked when the program runs.
+
+### Slicing
+
+```python
+xs = [0, 1, 2, 3, 4, 5]
+print(xs[1:3], xs[-2:], xs[::2], xs[::-1])   # [1, 2] [4, 5] [0, 2, 4] [5, 4, 3, 2, 1, 0]
+word = "python"
+print(word[:2] + word[3:])                    # pyhon
+xs[1:3] = [9]                                 # [0, 9, 3, 4, 5]
+del xs[::2]                                   # [9, 4]
+```
+
+Bounds behave as in Python: negative bounds count from the end, bounds past either end are clipped, and missing bounds mean "from the start" / "to the end" (in the direction of the step). A slice is a new list or string. Slice indices must be integers, and a string slice cannot be assigned to (strings cannot be changed in place).
+
+### Sequence and set operators
+
+```python
+row = [0] * 3                  # [0, 0, 0]
+grid = [[0] * 3 for _ in range(2)]
+line = "-" * 20
+both = [1, 2] + [3]            # [1, 2, 3]
+both += [4]                    # extends in place
+a = {1, 2, 3}
+b = {2, 3, 4}
+print(a & b, a | b, a - b, a ^ b, {1, 2} <= a)   # {2, 3} {1, 2, 3, 4} {1} {1, 4} True
+```
+
+A list literal in these expressions takes the declared type: `weights: list[float] = [0.0] * n` builds a `list[float]`.
 
 The compiler automatically detects required standard library headers.
 
@@ -769,7 +848,7 @@ This allows compatibility with the STL and user-defined types.
 
 PyCPP supports compile-time constants through `constexpr`.
 
-```cpp
+```python
 constexpr MAX_PLAYERS: int = 100
 constexpr PI: double = 3.141592653589793
 ```
@@ -802,7 +881,7 @@ PyCPP is designed to work alongside existing C and C++ libraries.
 
 Developers can directly include external headers when necessary.
 
-```cpp
+```python
 use <iostream>
 use <cmath>
 ```
@@ -810,6 +889,32 @@ use <cmath>
 This allows access to existing C++ functionality.
 
 The objective is to avoid reinventing functionality that C++ already provides.
+
+### Linking libraries
+
+Like Odin's `foreign import`, a program says in its source which libraries it needs, so no linker flags are needed on the command line:
+
+```python
+use <sqlite3.h>
+link "sqlite3"                                # -lsqlite3, or sqlite3.lib with MSVC
+link "opengl32", "gdi32", "winmm" if windows  # only on that platform (windows, linux or macos)
+link "framework:Cocoa" if macos               # a macOS framework
+link "libs/libfoo.a"                          # a library file, relative to this .pycpp file
+```
+
+`link` lines may appear in any module; every library is linked once, in the order they are first named. `link` only starts a link line when a string follows it, so it is still an ordinary name everywhere else.
+
+Some headers link their libraries by themselves, the way Odin's vendor packages do. `use <raylib.h>` alone is enough to build a Raylib game:
+
+| `use` | Links |
+| --- | --- |
+| `<raylib.h>` | raylib, plus `opengl32 gdi32 winmm` on Windows (MSVC also `user32 shell32`), `GL m pthread dl rt X11` on Linux, the `CoreVideo IOKit Cocoa GLUT OpenGL` frameworks on macOS |
+| `<GLFW/glfw3.h>` | glfw (`glfw3 opengl32 gdi32` on Windows), with OpenGL |
+| `<sqlite3.h>` | sqlite3 |
+| `<zlib.h>` | z |
+| `<curl/curl.h>` | curl (`libcurl` with MSVC) |
+
+`--no-auto-link` turns this table off (`link` lines still apply). `--linker-flags` is still accepted and is added after the libraries above, for anything else, for example a folder to search: `--linker-flags "-L./libs"`. A library that cannot be found is reported by name (`error[E0205]: linking failed: cannot find the library 'raylib'`).
 
 # **14. Smart Include System**
 
@@ -902,7 +1007,17 @@ error: could not compile due to 1 error
 
 | Option          | Effect                                                                  |
 | --------------- | ----------------------------------------------------------------------- |
+| `-h`, `--help`  | List the options.                                                        |
 | `-v`, `--verbose` | Show the compiler's progress, the exact compile command, and the lexer/parser/analyzer trace. |
+| `-o <name>`     | Base name of the output (default: the input file's name without `.pycpp`). |
+| `-b`, `--build` | Build an optimised (`-O2` / `/O2`) executable next to the source file instead of running it. |
+| `--compiler <c>` | C++ compiler for the generated code: `gcc`, `clang`, `msvc` or `auto` (see 15.1). |
+| `--linker-flags "<flags>"` | Extra flags for the linker, e.g. `--linker-flags "-L./libs"`. Optional: libraries are named in the source with `link "name"` (see [Linking libraries](#linking-libraries)). |
+| `--no-auto-link` | Don't link the libraries that well-known headers such as `<raylib.h>` bring with them. |
+| `-I <dir>`      | Add a directory to the import search path (repeatable).                  |
+| `--single-file` | Compile only the given file; its imports are not compiled with it.       |
+| `--no-line-directives` | Leave the `#line` directives out of the generated C++ (C++ errors then point at the `.cpp`, not the `.pycpp`). |
+| `--no-pch`      | Don't use the precompiled runtime header (see 15.4).                     |
 | `--keep-temp`   | Keep the generated `.h`/`.cpp` files and the executable in `temp/`.     |
 | `--no-compile`  | Generate the `.h` and `.cpp` files only.                                |
 | `check`, `--check` | Parse and analyse every module, report problems, and stop: `pycpp check main.pycpp`. No C++ is generated or compiled. |
@@ -914,13 +1029,35 @@ error: could not compile due to 1 error
 
 Syntax errors and type errors stop the build. The parser never skips a statement it cannot understand.
 
+Environment variables:
+
+| Variable | Effect |
+| --- | --- |
+| `NO_COLOR=1` | Plain (uncoloured) diagnostics. |
+| `PYCPP_CACHE_DIR` | Where the precompiled runtime header is kept (default: `%LOCALAPPDATA%\pycpp`, `~/Library/Caches/pycpp`, or `$XDG_CACHE_HOME/pycpp` / `~/.cache/pycpp`). |
+| `PYCPP_NO_PCH=1` | Same as `--no-pch`. |
+| `PYCPP_VCVARS` | Path of `vcvars64.bat`, when Visual Studio is installed somewhere PyCPP does not look. |
+
 ### **15.3 Incremental and parallel builds**
 
 Each module is compiled to its own object file, and object files are kept in `temp/.cache/` next to the entry file. A module is recompiled only when its generated C++, a generated header it includes, or the compile command (compiler, `--build`) changed, so editing one function body of a large program recompiles one module. Changing what a module exports (a class, a function signature) also recompiles the modules that import it. Modules that do need compiling are compiled in parallel (`-j`). With MSVC, all of them are passed to one `cl /MP` call, so the Visual Studio environment is set up only once.
 
 `temp/.cache/` is safe to delete at any time; `--no-cache` ignores it.
 
-### **15.4 Editor integration**
+### **15.4 Precompiled runtime header**
+
+Generated code includes `pycpp_runtime.h`, which gives PyCPP programs Python's semantics (printing, exceptions, slicing, string methods, ...) and pulls in a large part of the C++ standard library. Parsing it used to be about 95% of the time g++ spent on a module.
+
+With GCC and Clang, PyCPP now precompiles that header once, the first time it is needed, and reuses it for every program and project. It is kept in the user cache directory (see `PYCPP_CACHE_DIR` above), one copy per compiler version and optimisation level (`--build` uses `-O2`, so it has its own). Building one takes a few seconds; after that, a typical run is around two to three times faster:
+
+| Measured on Linux, g++ 13 | Before | After |
+| --- | --- | --- |
+| Compile and run a one-file program | ~1.0 s | ~0.4 s |
+| The whole regression suite (115 cases) | 55 s | 20 s |
+
+The cache looks after itself: only the eight most recently used precompiled headers are kept (each is 50-100 MB); a precompiled header that the compiler rejects (for example after a compiler update) is deleted and the build is retried without it, so a stale cache can slow one build down but never break it. Delete the directory to reclaim the space, or use `--no-pch` / `PYCPP_NO_PCH=1` to build without it. MSVC builds don't use a precompiled header.
+
+### **15.5 Editor integration**
 
 `pycpp check file.pycpp --error-format=short` prints one line per problem in the format most editors understand. `.vscode/tasks.json` contains three tasks built on it: **pycpp: check current file** (the default build task, Ctrl+Shift+B), **pycpp: watch current file** (re-checks on every save), and **pycpp: run current file**. Their problem matcher underlines errors and warnings in the editor and lists them in the Problems panel.
 
@@ -970,18 +1107,24 @@ These are demonstrated in the examples:
 - `input(prompt)` reads a typed value from standard input (the destination
   variable's declared type determines conversion).
 - `use <header>` includes an external C/C++ header. External libraries can be
-  passed to the generated-code linker with `--linker-flags`.
+  linked with `link "name"` lines; `use <raylib.h>` links Raylib by itself.
+
+The language features added more recently (slicing, `del`, chained comparisons,
+sequence and set operators, `str.format`, list unpacking, ...) are covered by the
+regression tests in `PyCpp/tests/language/`, which double as small examples.
 
 ### Example projects
 
 | Folder | What it demonstrates |
 | --- | --- |
 | `simple` | Basic output, imports, input, arithmetic, built-ins, collections, conditionals, membership tests, literals, and exceptions. |
+| `imports` | Packages (`__init__.pycpp`), `import ... as`, dotted and relative imports, two modules with the same file name in different folders, and an import cycle. |
 | `oop` | Classes, constructors, methods, and object-oriented code. |
 | `nesting` | Nested control flow and imports across modules. |
 | `module_regression` | Regression checks for duplicate exported names across imported modules through distinct module-qualified imports. |
 | `low_level` | Allocation, references, pointer arithmetic, pointer chains, `defer`, `match`, and assertions. |
 | `raylib` | Window drawing, particles, Snake, Dodge, and a multi-file Space Defender project. |
+| `errors` | One file per kind of compile error, to see what PyCPP's diagnostics look like. |
 
 ### Running the examples
 
@@ -995,7 +1138,7 @@ From the repository root in PowerShell:
 .\run_all.ps1 -Verbose
 ```
 
-Raylib examples require Raylib and the linker flags configured in the runner.
+Raylib examples require Raylib to be installed; `use <raylib.h>` links it, so no linker flags are needed. `run_all.ps1` is for Windows PowerShell and uses `--compiler gcc`; on any platform, run a single example with `pycpp main.pycpp` from its folder.
 
 # **16. Design Philosophy**
 
@@ -1017,7 +1160,7 @@ Write less boilerplate. Keep complete control. Get native performance.
 
 **The simplicity of Python. The power of C++.**
 
-*Note: PyCPP is an AI-designed language project.
+*Note: PyCPP is an AI-designed language project.*
 
 ## Diagnostics and tests
 
@@ -1025,7 +1168,7 @@ PyCPP reports problems in a compact, Rust-like format: an error code frame with 
 offending token, a label, notes and a `help:` line. One run reports as many independent errors as it can, followed by a
 summary (`could not compile due to 2 errors; 1 warning emitted`). Set `NO_COLOR=1` to disable colours.
 
-Compile-time checks include: unknown names and types (with "did you mean"), wrong argument counts and types in calls to
+Compile-time checks include: unknown names and types (with "did you mean"), slice indices that are not integers, wrong argument counts and types in calls to
 your own functions, methods and constructors, unknown methods, statements outside functions, a missing `main`, unused
 variables, unreachable code, functions that can end without returning, and floats or true divisions stored in integers.
 The generated C++ carries `#line` directives, so if the C++ compiler still rejects something, the error is shown against
@@ -1038,7 +1181,8 @@ and column.
 **Diagnostic codes.** Every error and warning has a stable code (`error[E0101]`, `warning[W0001]`), so each one can be
 documented, searched for and tested precisely. `pycpp --explain E0101` describes a code; the full list is in
 [`PyCpp/docs/error-codes.md`](PyCpp/docs/error-codes.md). Codes `E00xx` are syntax errors, `E01xx` name and type
-errors, `E02xx` module and build errors, `E03xx` command-line errors, and `Wxxxx` warnings.
+errors, `E02xx` module and build errors, `E03xx` command-line errors, and `Wxxxx` warnings. `E0009` (chained
+comparisons) is no longer reported, since chained comparisons are now supported.
 
 **Silencing a warning.** A `# allow:` comment silences warnings on its line, by name or code; on a comment line of its
 own it applies to the next line. Errors cannot be silenced.
@@ -1065,4 +1209,9 @@ run a case twice). Run them with:
 python PyCpp/tests/run_tests.py                  # everything
 python PyCpp/tests/run_tests.py errors crashes   # some folders
 python PyCpp/tests/run_tests.py -k unused -v     # filter by name, show output
+python PyCpp/tests/run_tests.py --compiler clang # build the cases with clang++ (default: gcc)
+python PyCpp/tests/run_tests.py --list           # list the cases
 ```
+
+The runner finds `pycpp` on `PATH`, in the CMake output folders (`out/build/*/out/`), or through `--pycpp <path>` /
+the `PYCPP` environment variable. CI runs the suite on Linux (gcc), macOS (clang) and Windows (MSVC).

@@ -1,0 +1,8 @@
+# expect-exit: 0
+# args: -v --no-pch
+# expect-stdout: built without a precompiled header
+# expect-no-stderr: -include
+# --no-pch builds without the precompiled runtime header (print() uses the runtime).
+def main() -> int:
+    print("built without a precompiled header", 1.5)
+    return 0

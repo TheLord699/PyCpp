@@ -1,0 +1,13 @@
+# expect-exit: 1
+# expect-stderr: error[E0008]: a str cannot be changed in place
+# expect-stderr: error[E0104]: slice indices must be integers, found float
+# expect-stderr: error[E0008]: only list elements, slices and dict keys can be deleted
+# expect-stderr: could not compile due to 3 errors
+def main() -> int:
+    s = "abc"
+    s[0:1] = "x"
+    f = 1.5
+    print([1, 2][f:])
+    x = 1
+    del x
+    return 0

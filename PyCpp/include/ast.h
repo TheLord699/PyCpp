@@ -48,6 +48,10 @@ class MatchStmt;
 class DeferStmt;
 class TupleLiteral;
 class UnpackStmt;
+class SliceExpr;
+class DelStmt;
+class ChainedComparison;
+class LinkStmt;
 
 // Base AST Node
 class ASTNode {
@@ -160,6 +164,14 @@ public:
     std::unique_ptr<Expr> left;
     std::string op;
     std::unique_ptr<Expr> right;
+    // Set by the analyzer for Python sequence operations, which C++ has no operator for:
+    // "concat" (list + list), "repeat" (list/str * int), "rrepeat" (int * list/str), "extend" (list += x)
+    // "repeat_assign" (list/str *= int) and "set" (& | - ^ < <= > >= on two sets: Python's set
+    // algebra, where <= is "is a subset", not C++'s lexicographic order).
+    // seq_type: C++ type of the resulting sequence,
+    // used to give list literal operands a type ("std::vector<float>"); may be empty.
+    std::string seq_op;
+    std::string seq_type;
     void accept(ASTVisitor& visitor) override;
 };
 
@@ -217,12 +229,32 @@ public:
     void accept(ASTVisitor& visitor) override;
 };
 
+// start:stop:step inside a subscript, a[1:3] or s[::-1]; every part is optional (nullptr).
+// It is the single argument of the subscript CallExpr.
+class SliceExpr : public Expr {
+public:
+    std::unique_ptr<Expr> start;
+    std::unique_ptr<Expr> stop;
+    std::unique_ptr<Expr> step;
+    void accept(ASTVisitor& visitor) override;
+};
+
+// a < b <= c: every operand is evaluated once, left to right, and evaluation stops at the
+// first comparison that is false (Python semantics). ops.size() == operands.size() - 1.
+class ChainedComparison : public Expr {
+public:
+    std::vector<std::unique_ptr<Expr>> operands;
+    std::vector<std::string> ops;
+    void accept(ASTVisitor& visitor) override;
+};
+
 // One `for vars in iterable if cond ...` clause of a comprehension
 struct CompFor {
     std::vector<std::string> var_names;
     std::unique_ptr<Expr> iterable;
     std::vector<std::unique_ptr<Expr>> conditions;
     int line = 0, column = 0;
+    bool over_dict_keys = false;   // `for k in d` with d a dict (set by the analyzer)
 };
 
 // [x * 2 for x in xs if x > 0]   {k: v for k, v in d.items()}   {x for x in xs}
@@ -278,6 +310,7 @@ public:
     std::unique_ptr<Expr> value;
     std::vector<bool> is_new;               // set by the analyzer: this target declares a new variable
     std::vector<std::string> new_types;     // set by the analyzer: C++ type of that variable ("" = auto)
+    bool from_list = false;                 // set by the analyzer: the value is a list, checked at run time
     void accept(ASTVisitor& visitor) override;
 };
 
@@ -348,6 +381,7 @@ public:
     std::vector<std::string> var_names;  // all loop variables: for k, v in ...
     std::unique_ptr<Expr> iterable;
     std::vector<std::unique_ptr<Stmt>> body;
+    bool over_dict_keys = false;         // `for k in d` with d a dict: k is each key (set by the analyzer)
     void accept(ASTVisitor& visitor) override;
 };
 
@@ -434,6 +468,16 @@ public:
     void accept(ASTVisitor& visitor) override;
 };
 
+// link "raylib"   link "opengl32", "gdi32" if windows   (like Odin's `foreign import`)
+// Each entry is a library name ("m" -> -lm / m.lib), "framework:Cocoa" (macOS), or the
+// path of a library file (.a, .lib, .so, .dylib, .o, .obj), relative to the source file.
+class LinkStmt : public Stmt {
+public:
+    std::vector<std::string> libraries;
+    std::string platform;   // "", "windows", "linux" or "macos"
+    void accept(ASTVisitor& visitor) override;
+};
+
 struct MatchCase {
     std::vector<std::unique_ptr<Expr>> patterns;   // empty when is_default
     bool is_default = false;                       // `case _:`
@@ -451,6 +495,13 @@ public:
 class DeferStmt : public Stmt {
 public:
     std::vector<std::unique_ptr<Stmt>> body;
+    void accept(ASTVisitor& visitor) override;
+};
+
+// del xs[i], d[key], xs[1:3]
+class DelStmt : public Stmt {
+public:
+    std::vector<std::unique_ptr<Expr>> targets;
     void accept(ASTVisitor& visitor) override;
 };
 
@@ -560,6 +611,10 @@ public:
     virtual void visit(TupleLiteral&) {}
     virtual void visit(UnpackStmt&) {}
     virtual void visit(WithStmt&) {}   /* fix.py3:with-visit */
+    virtual void visit(SliceExpr&) {}
+    virtual void visit(ChainedComparison&) {}
+    virtual void visit(LinkStmt&) {}
+    virtual void visit(DelStmt&) {}
 };
 
 #endif

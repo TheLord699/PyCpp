@@ -44,7 +44,7 @@ inline const std::vector<BuiltinMethod>& builtinMethods() {
         {Receiver::Str, "title", 0, 0, "str"},        {Receiver::Str, "capitalize", 0, 0, "str"},
         {Receiver::Str, "swapcase", 0, 0, "str"},     {Receiver::Str, "center", 1, 2, "str"},
         {Receiver::Str, "ljust", 1, 2, "str"},        {Receiver::Str, "rjust", 1, 2, "str"},
-        {Receiver::Str, "zfill", 1, 1, "str"},
+        {Receiver::Str, "zfill", 1, 1, "str"},        {Receiver::Str, "format", 0, 64, "str"},
         // list
         {Receiver::List, "append", 1, 1, "void"},     {Receiver::List, "extend", 1, 1, "void"},
         {Receiver::List, "insert", 2, 2, "void"},     {Receiver::List, "pop", 0, 1, "elem"},
@@ -62,6 +62,10 @@ inline const std::vector<BuiltinMethod>& builtinMethods() {
         {Receiver::Set, "add", 1, 1, "void"},         {Receiver::Set, "remove", 1, 1, "void"},
         {Receiver::Set, "discard", 1, 1, "void"},     {Receiver::Set, "clear", 0, 0, "void"},
         {Receiver::Set, "copy", 0, 0, "same"},
+        {Receiver::Set, "union", 1, 1, "same"},       {Receiver::Set, "intersection", 1, 1, "same"},
+        {Receiver::Set, "difference", 1, 1, "same"},  {Receiver::Set, "symmetric_difference", 1, 1, "same"},
+        {Receiver::Set, "issubset", 1, 1, "bool"},    {Receiver::Set, "issuperset", 1, 1, "bool"},
+        {Receiver::Set, "isdisjoint", 1, 1, "bool"},  {Receiver::Set, "update", 1, 1, "void"},
     };
     return table;
 }
@@ -76,6 +80,25 @@ inline const BuiltinMethod* findBuiltinMethod(Receiver r, const std::string& nam
 inline bool isBuiltinMethodName(const std::string& name) {
     for (const auto& m : builtinMethods())
         if (name == m.name) return true;
+    return false;
+}
+
+// Is `name` a free function PyCPP translates itself (print, len, log, filter, ...)? A user
+// function with such a name shadows the built-in, as in Python, so the code generator must
+// call the user's function instead of translating the call.
+inline bool isBuiltinFunctionName(const std::string& name) {
+    static const char* const names[] = {
+        "print", "input", "len", "range", "enumerate", "zip", "map", "filter", "reduce", "sorted",
+        "reversed", "min", "max", "sum", "abs", "round", "pow", "divmod", "bin", "oct", "hex", "chr",
+        "ord", "type", "isinstance", "issubclass", "hasattr", "getattr", "setattr", "delattr",
+        "property", "staticmethod", "classmethod", "int", "float", "str", "bool", "list", "dict",
+        "tuple", "set", "format", "join", "split", "strip", "replace", "find", "startswith",
+        "endswith", "lower", "upper", "capitalize", "title", "open", "read", "write", "close", "seek",
+        "tell", "math", "sqrt", "sin", "cos", "tan", "log", "log10", "exp", "ceil", "floor",
+        "random", "randint", "choice", "shuffle", "uniform", "exit", "quit", "help", "dir", "vars",
+        "locals", "globals", "id", "hash", "del", "gc", "malloc", "free", "any", "all", "repr" };
+    for (const char* n : names)
+        if (name == n) return true;
     return false;
 }
 

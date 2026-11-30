@@ -1,0 +1,38 @@
+# expect-exit: 0
+# expect-stdout: True False True True
+# expect-stdout: mid 3
+# expect-stdout: False
+# expect-stdout: mid 3
+# expect-stdout: False
+# expect-stdout: True False
+# expect-stdout: True True False
+# expect-stdout: 3 [3, 4]
+# expect-no-stderr: warning
+# Chained comparisons: every operand evaluated once (mid() prints once), short-circuit,
+# string operands compared as str, and chains in members, loops and comprehensions.
+def mid(v: int) -> int:
+    print("mid", v)
+    return v
+
+class Box:
+    def __init__(self, lo: int, hi: int):
+        self.lo: int = lo
+        self.hi: int = hi
+        self.ok: bool = 0 <= lo < hi
+
+    def holds(self, x: int) -> bool:
+        return self.lo <= x < self.hi
+
+def main() -> int:
+    x = 5
+    print(1 < x < 10, 1 < x < 3, 10 > x >= 5 > 0, x == 5 == x)
+    print(0 < mid(3) < 2)
+    print(5 < mid(3) < 2)
+    print("a" < "b" < "c", "b" < "a" < "c")
+    b = Box(2, 8)
+    print(b.ok, b.holds(7), b.holds(8))
+    n = 0
+    while 0 <= n < 3:
+        n += 1
+    print(n, [v for v in range(10) if 2 < v <= 4])
+    return 0

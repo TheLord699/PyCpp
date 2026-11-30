@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -134,6 +135,8 @@ struct Options {
     bool checkOnly = false;   // `pycpp check file` / --check: stop after analysis
     bool watch = false;       // --watch: run again whenever a source file changes
     bool useCache = true;     // --no-cache: rebuild every module
+    bool usePch = true;       // --no-pch: don't precompile the runtime header
+    bool autoLink = true;     // --no-auto-link: `use <raylib.h>` does not link raylib by itself
     unsigned jobs = 0;        // -j N (0: one per CPU core)
     CompilerKind compiler = CompilerKind::Auto;
     std::vector<std::string> importPaths;
@@ -409,7 +412,24 @@ static void explainBuildFailure(const std::vector<std::string>& log, const std::
         }
         if (!d.message.empty()) {
             d.code = "E0205";
-            d.hint = "the library that defines it isn't linked, pass it with --linker-flags \"-l<name>\"";
+            d.hint = "the library that defines it isn't linked: add `link \"<name>\"` to the file that uses it";
+            break;
+        }
+        // GNU ld: cannot find -lfoo   Apple ld: library not found for -lfoo   MSVC: LNK1181 ... 'foo.lib'
+        std::string missing;
+        if ((p = line.find("cannot find -l")) != std::string::npos) missing = line.substr(p + 14);
+        else if ((p = line.find("library not found for -l")) != std::string::npos) missing = line.substr(p + 24);
+        else if ((p = line.find("ld: library '")) != std::string::npos) missing = line.substr(p + 13);   // Xcode 15+
+        else if ((p = line.find("LNK1181")) != std::string::npos) {
+            const size_t q = line.find('\'', p);
+            if (q != std::string::npos) missing = line.substr(q + 1);
+        }
+        if (!missing.empty()) {
+            missing = missing.substr(0, missing.find_first_of(":' \r"));
+            d.code = "E0205";
+            d.message = "linking failed: cannot find the library '" + missing + "'";
+            d.hint = "install it, or check the name in your `link` line (or use <...> line); "
+                     "--linker-flags \"-L<dir>\" adds a folder to search";
             break;
         }
         if ((p = line.find("fatal error: ")) != std::string::npos && line.find("No such file") != std::string::npos) {
@@ -524,10 +544,151 @@ static std::string readSmallFile(const fs::path& p) {
     return s;
 }
 
+// Per-user cache shared by every project (the precompiled runtime header lives here):
+// $PYCPP_CACHE_DIR, else %LOCALAPPDATA%\pycpp, ~/Library/Caches/pycpp or
+// $XDG_CACHE_HOME/pycpp (~/.cache/pycpp). Empty if none of them is known.
+static fs::path userCacheDir() {
+    if (const char* custom = std::getenv("PYCPP_CACHE_DIR"); custom && *custom) return fs::path(custom);
+#ifdef _WIN32
+    if (const char* local = std::getenv("LOCALAPPDATA"); local && *local) return fs::path(local) / "pycpp";
+#elif defined(__APPLE__)
+    if (const char* home = std::getenv("HOME"); home && *home) return fs::path(home) / "Library" / "Caches" / "pycpp";
+#else
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg) return fs::path(xdg) / "pycpp";
+    if (const char* home = std::getenv("HOME"); home && *home) return fs::path(home) / ".cache" / "pycpp";
+#endif
+    return {};
+}
+
+// Almost all of the time g++/clang++ spend on a generated module goes into parsing
+// pycpp_runtime.h and the standard headers it includes. Precompile it once per compiler
+// version and flags, in the user cache, and reuse it in every project.
+// Returns the argument for BuildRequest::pch, or "" to build without one.
+static std::string prepareRuntimePch(const Options& opt, CompilerKind compiler, const std::string& tempDir) {
+    if (!opt.usePch || !CompilerBackend::supportsPch(compiler)) return "";
+    if (const char* off = std::getenv("PYCPP_NO_PCH"); off && *off && std::string(off) != "0") return "";
+    std::error_code ec;
+    if (!fs::exists(fs::path(tempDir) / "pycpp_runtime.h", ec)) return "";   // no module uses the runtime
+
+    const std::string version = CompilerBackend::versionText(compiler);
+    if (version.empty()) return "";
+    std::ostringstream key;
+    key << std::hex << std::setw(16) << std::setfill('0')
+        << fnv1a(std::string(kPycppRuntime) + "\n" + version + "\n" +
+                 CompilerBackend::buildPchCommand(compiler, "<h>", "<o>", opt.buildOnly));
+
+    fs::path root = userCacheDir();
+    fs::path dir = root.empty() ? fs::path() : root / "pch" / key.str();
+    if (dir.empty() || (fs::create_directories(dir, ec), !fs::is_directory(dir, ec)))
+        dir = fs::path(tempDir) / ".cache" / "pch" / key.str();   // no usable user cache: per project
+    if (!fs::create_directories(dir, ec) && !fs::is_directory(dir, ec)) return "";
+
+    const std::string header = (dir / "pycpp_runtime.h").string();
+    const std::string pch = CompilerBackend::pchFileName(compiler, header);
+    if (fs::exists(pch, ec)) {
+        fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);   // recently used: kept by pruning
+        return CompilerBackend::pchArgument(compiler, header);
+    }
+
+    try { writeIfChanged(header, kPycppRuntime); }
+    catch (const std::exception&) { return ""; }
+    // Built under a unique name and renamed into place, so two pycpp processes starting at
+    // the same time never see a half-written file.
+    const std::string partial = pch + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    TerminalFormatter::printCompile("Precompiling the PyCPP runtime header (once per compiler version)...");
+    std::vector<std::string> output;
+    const int code = CompilerBackend::runCapture(CompilerBackend::buildPchCommand(compiler, header, partial, opt.buildOnly), output);
+    if (code != 0 || !fs::exists(partial, ec)) {
+        fs::remove(partial, ec);
+        TerminalFormatter::printInfo("Could not precompile the runtime header; building without it");
+        return "";
+    }
+    fs::rename(partial, pch, ec);
+    if (ec) fs::remove(partial, ec);   // another process won the race: use its file
+
+    // Each precompiled header is ~50-100 MB and a new PyCPP or compiler version makes the
+    // old ones useless: keep only the most recently used few.
+    std::vector<std::pair<fs::file_time_type, fs::path>> variants;
+    for (const auto& entry : fs::directory_iterator(dir.parent_path(), ec))
+        if (entry.is_directory(ec) && entry.path() != dir)
+            variants.emplace_back(fs::last_write_time(entry.path(), ec), entry.path());
+    std::sort(variants.begin(), variants.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    constexpr size_t kKeep = 7;   // plus the one just built
+    for (size_t i = kKeep; i < variants.size(); ++i) fs::remove_all(variants[i].second, ec);
+
+    return fs::exists(pch, ec) ? CompilerBackend::pchArgument(compiler, header) : "";
+}
+
+// ---- libraries: `link` lines and well-known headers (no --linker-flags needed) ----
+
+static const char* currentPlatform() {
+#ifdef _WIN32
+    return "windows";
+#elif defined(__APPLE__)
+    return "macos";
+#else
+    return "linux";
+#endif
+}
+
+// Libraries a `use <header>` brings with it, like Odin's vendor packages that carry their
+// own `foreign import`: the library itself, then the system libraries it needs.
+static std::vector<std::string> librariesForHeader(const std::string& header, CompilerKind compiler) {
+    const std::string platform = currentPlatform();
+    const bool msvc = CompilerBackend::resolve(compiler) == CompilerKind::Msvc;
+    if (header == "raylib.h") {
+        if (platform == "windows")
+            return msvc ? std::vector<std::string>{ "raylib", "opengl32", "gdi32", "winmm", "user32", "shell32" }
+                        : std::vector<std::string>{ "raylib", "opengl32", "gdi32", "winmm" };
+        if (platform == "macos")
+            return { "raylib", "framework:CoreVideo", "framework:IOKit", "framework:Cocoa", "framework:GLUT",
+                     "framework:OpenGL" };
+        return { "raylib", "GL", "m", "pthread", "dl", "rt", "X11" };
+    }
+    if (header == "GLFW/glfw3.h") {
+        if (platform == "windows") return { "glfw3", "opengl32", "gdi32" };
+        if (platform == "macos") return { "glfw", "framework:Cocoa", "framework:IOKit", "framework:OpenGL" };
+        return { "glfw", "GL" };
+    }
+    if (header == "sqlite3.h") return { "sqlite3" };
+    if (header == "zlib.h") return { "z" };
+    if (header == "curl/curl.h") return { msvc ? "libcurl" : "curl" };
+    return {};
+}
+
+// Every library the program asks for, in order, each once: `link` lines that apply to this
+// platform, and (unless --no-auto-link) the libraries of well-known `use` headers.
+static std::vector<std::string> collectLibraries(const FrontEnd& fe, const Options& opt, CompilerKind compiler) {
+    std::vector<std::string> libs;
+    std::set<std::string> seen;
+    auto add = [&](const std::string& lib) { if (seen.insert(lib).second) libs.push_back(lib); };
+    for (const auto& [file, ast] : fe.modules) {
+        for (const auto& stmt : ast->statements) {
+            if (auto link = dynamic_cast<LinkStmt*>(stmt.get())) {
+                if (!link->platform.empty() && link->platform != currentPlatform()) continue;
+                for (const auto& lib : link->libraries) {
+                    const std::string ext = fs::path(lib).extension().string();
+                    const bool path = lib.find('/') != std::string::npos || lib.find('\\') != std::string::npos ||
+                                      ext == ".a" || ext == ".lib" || ext == ".so" || ext == ".dylib" ||
+                                      ext == ".o" || ext == ".obj";
+                    // a library file is found relative to the module that names it
+                    add(path && fs::path(lib).is_relative()
+                            ? (fs::absolute(fs::path(file).parent_path()) / lib).lexically_normal().string() : lib);
+                }
+            }
+            else if (auto use = dynamic_cast<UseStmt*>(stmt.get()); use && opt.autoLink) {
+                for (const auto& lib : librariesForHeader(use->library, compiler)) add(lib);
+            }
+        }
+    }
+    return libs;
+}
+
 // Compile (only what changed), link and run. Returns true when the program was built
 // (and, unless --build, started).
 static bool buildAndRun(const Options& opt, CompilerKind compiler, const std::vector<std::string>& cppFiles,
-                        const std::string& exeFile, const std::string& tempDir) {
+                        const std::string& exeFile, const std::string& tempDir,
+                        const std::vector<std::string>& libraries) {
     std::string reason;
     if (!CompilerBackend::isAvailable(compiler, reason)) {
         const size_t cut = reason.find(". ");
@@ -538,29 +699,45 @@ static bool buildAndRun(const Options& opt, CompilerKind compiler, const std::ve
 
     const fs::path cacheDir = fs::path(tempDir) / ".cache";
     if (opt.useCache) fs::create_directories(cacheDir);
-    const std::string flags = CompilerBackend::buildObjectCommand(compiler, "<in>", "<out>", "<dir>", opt.buildOnly);
 
     BuildRequest request;
     request.exeFile = exeFile;
     request.includeDir = tempDir;
-    request.linkerFlags = opt.linkerFlags;
+    // libraries from `link` lines and `use` headers first, then any --linker-flags
+    request.linkerFlags = CompilerBackend::libraryArguments(compiler, libraries);
+    if (!opt.linkerFlags.empty()) request.linkerFlags += (request.linkerFlags.empty() ? "" : " ") + opt.linkerFlags;
+    if (!request.linkerFlags.empty()) TerminalFormatter::printInfo("Linking with: " + request.linkerFlags);
     request.optimize = opt.buildOnly;
     request.jobs = opt.jobs ? opt.jobs : std::max(1u, std::thread::hardware_concurrency());
+    request.pch = prepareRuntimePch(opt, compiler, tempDir);
+
+    // Decide which units need compiling; their hashes are stored once they are built
     std::vector<std::string> hashes;
     size_t reused = 0;
-    for (const auto& cpp : cppFiles) {
-        const std::string stem = fs::path(cpp).stem().string();
-        BuildUnit unit;
-        unit.cppFile = cpp;
-        const fs::path dir = opt.useCache ? cacheDir : fs::path(tempDir);
-        unit.objFile = (dir / (stem + CompilerBackend::objectExtension(compiler))).string();
-        const std::string hash = opt.useCache ? unitHash(cpp, tempDir, flags) : "";
-        unit.compile = !opt.useCache || !fs::exists(unit.objFile) ||
-                       readSmallFile(dir / (stem + ".hash")) != hash;
-        if (!unit.compile) ++reused;
-        hashes.push_back(hash);
-        request.units.push_back(unit);
-    }
+    auto planUnits = [&](bool force) {
+        const std::string flags = CompilerBackend::buildObjectCommand(compiler, "<in>", "<out>", "<dir>",
+                                                                      opt.buildOnly, request.pch);
+        hashes.clear();
+        reused = 0;
+        const std::vector<BuildUnit> previous = request.units;
+        request.units.clear();
+        for (size_t i = 0; i < cppFiles.size(); ++i) {
+            const std::string& cpp = cppFiles[i];
+            const std::string stem = fs::path(cpp).stem().string();
+            BuildUnit unit;
+            unit.cppFile = cpp;
+            const fs::path dir = opt.useCache ? cacheDir : fs::path(tempDir);
+            unit.objFile = (dir / (stem + CompilerBackend::objectExtension(compiler))).string();
+            const std::string hash = opt.useCache ? unitHash(cpp, tempDir, flags) : "";
+            unit.compile = !opt.useCache || !fs::exists(unit.objFile) ||
+                           readSmallFile(dir / (stem + ".hash")) != hash;
+            if (force && i < previous.size() && previous[i].compile) unit.compile = true;
+            if (!unit.compile) ++reused;
+            hashes.push_back(hash);
+            request.units.push_back(unit);
+        }
+    };
+    planUnits(false);
 
     TerminalFormatter::printCompile("Compiling with " + CompilerBackend::displayName(compiler) + " (" +
         std::to_string(cppFiles.size() - reused) + " of " + std::to_string(cppFiles.size()) +
@@ -571,10 +748,38 @@ static bool buildAndRun(const Options& opt, CompilerKind compiler, const std::ve
 
     std::vector<std::string> log;
     std::vector<bool> compiled;
-    const bool built = CompilerBackend::build(compiler, request, opt.verbose, [&](const std::string& line) {
+    auto onLine = [&](const std::string& line) {
         log.push_back(line);
         if (opt.verbose && !line.empty()) TerminalFormatter::printCompilerOutput(line + "\n");
-    }, compiled);
+    };
+    bool built = CompilerBackend::build(compiler, request, opt.verbose, onLine, compiled);
+
+    // A stale or damaged precompiled header must never break a build: try once more
+    // without it. If that works, the precompiled header was at fault, so delete it (it is
+    // rebuilt by the next run).
+    if (!built && !request.pch.empty()) {
+        const std::string failed_pch = request.pch;
+        TerminalFormatter::printInfo("Build failed; retrying without the precompiled runtime header");
+        request.pch.clear();
+        planUnits(true);
+        log.clear();
+        built = CompilerBackend::build(compiler, request, opt.verbose, onLine, compiled);
+        if (built) {
+            std::error_code ec;
+            fs::remove_all(fs::path(failed_pch).parent_path(), ec);
+            TerminalFormatter::printInfo("The precompiled runtime header was out of date and has been removed");
+        }
+    }
+    else if (built && !request.pch.empty()) {
+        // g++ builds correctly but slowly without a .gch it cannot use; replace it next run
+        for (const auto& line : log) {
+            if (line.find("[-Winvalid-pch]") == std::string::npos) continue;   // the warning, not the echoed command
+            std::error_code ec;
+            fs::remove_all(fs::path(request.pch).parent_path(), ec);
+            TerminalFormatter::printInfo("The precompiled runtime header could not be used and has been removed");
+            break;
+        }
+    }
 
     // Remember which objects are now current
     if (opt.useCache) {
@@ -663,7 +868,7 @@ static bool runOnce(const Options& opt, CompilerKind compiler) {
             ? opt.outputBase + CompilerBackend::exeExtension(compiler)    // --build: leave it next to the source
             : (tempDir / (outputName + CompilerBackend::exeExtension(compiler))).string();
 
-        if (!buildAndRun(opt, compiler, cppFiles, exeFile, tempDir.string())) {
+        if (!buildAndRun(opt, compiler, cppFiles, exeFile, tempDir.string(), collectLibraries(fe, opt, compiler))) {
             TerminalFormatter::printNote("generated files were kept in " + tempDir.string());
             return false;
         }
@@ -740,9 +945,13 @@ void printUsage(const std::string& programName) {
     std::cout << "  -j, --jobs <n>   Compile up to n modules at once (default: one per CPU core)\n";
     std::cout << "  --no-cache       Recompile every module (by default unchanged modules are reused\n";
     std::cout << "                   from temp/.cache)\n";
+    std::cout << "  --no-pch         Don't use the precompiled runtime header (g++/clang++ precompile it\n";
+    std::cout << "                   once into the user cache; also PYCPP_NO_PCH=1)\n";
     std::cout << "  --compiler <c>   C++ compiler for the generated code: gcc, clang, msvc or auto\n";
     std::cout << "                   (default: auto = msvc on Windows, clang on macOS, gcc elsewhere)\n";
-    std::cout << "  --linker-flags <flags>  Extra flags passed to the linker (e.g. \"-lraylib -lopengl32\")\n";
+    std::cout << "  --linker-flags <flags>  Extra flags passed to the linker. Usually not needed: write\n";
+    std::cout << "                   `link \"name\"` in the source, and `use <raylib.h>` links raylib itself\n";
+    std::cout << "  --no-auto-link   Don't link the libraries of well-known headers (raylib.h, ...)\n";
     std::cout << "  -I <path>        Add directory to import search path\n\n";
     std::cout << "Examples:\n";
     std::cout << "  " << programName << " program.pycpp                          # Multi-file compilation with auto-deps\n";
@@ -758,7 +967,7 @@ void printUsage(const std::string& programName) {
     std::cout << "  " << programName << " program.pycpp --compiler clang        # Build with clang++\n";
     std::cout << "  " << programName << " program.pycpp --compiler gcc          # Build with g++\n";
     std::cout << "  " << programName << " program.pycpp --compiler msvc         # Build with Visual Studio (cl.exe)\n";
-    std::cout << "  " << programName << " game.pycpp --linker-flags \"-lraylib -lopengl32 -lgdi32 -lwinmm\"  # Link external libraries\n";
+    std::cout << "  " << programName << " game.pycpp --linker-flags \"-L./libs\"         # Extra linker flags\n";
 }
 
 static int runPycpp(int argc, char* argv[]);
@@ -817,6 +1026,8 @@ static int runPycpp(int argc, char* argv[]) {
         else if (arg == "--check") opt.checkOnly = true;
         else if (arg == "--watch") opt.watch = true;
         else if (arg == "--no-cache") opt.useCache = false;
+        else if (arg == "--no-pch") opt.usePch = false;
+        else if (arg == "--no-auto-link") opt.autoLink = false;
         else if (valueOf(i, arg, "--error-format", value)) {
             if (value == "\x01") return 1;
             if (value == "human") pycpp::errorFormat() = pycpp::ErrorFormat::Human;
@@ -866,7 +1077,7 @@ static int runPycpp(int argc, char* argv[]) {
         else if (!arg.empty() && arg[0] == '-') {
             static const std::vector<std::string> known_options = { "-h", "--help", "-v", "--verbose", "--keep-temp",
                 "-b", "--build", "--no-compile", "--no-line-directives", "--single-file", "--compiler", "--linker-flags", "-I", "-o",
-                "--check", "--watch", "--error-format", "--jobs", "--no-cache", "--explain" };
+                "--check", "--watch", "--error-format", "--jobs", "--no-cache", "--no-pch", "--no-auto-link", "--explain" };
             const std::string guess = pycpp::closestMatch(arg, known_options);
             TerminalFormatter::printError("E0301", "unknown option '" + arg + "'",
                 guess.empty() ? std::string("run `pycpp --help` to list the available options")

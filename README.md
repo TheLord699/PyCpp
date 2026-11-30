@@ -1,4 +1,4 @@
-# **PyCPP — Pythonic Syntax, Native C++ Power**
+# **PyCCP — Pythonic Syntax, Native C++ Power**
 
 [![OctoCounts](https://api.octocounts.com/badge/TheLord699/PyCpp/branch/master)](https://octocounts.com/github/TheLord699/PyCpp/tree/master)
 

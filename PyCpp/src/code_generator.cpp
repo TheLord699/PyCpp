@@ -336,6 +336,18 @@ public:
     }
 };
 
+// Operand of a chained comparison that can be evaluated twice without observable effect
+// (so a < b < c may be emitted as (a < b) && (b < c), with no helper lambda).
+static bool isPureOperand(Expr* e) {
+    if (!e) return false;
+    if (dynamic_cast<Identifier*>(e) || dynamic_cast<IntLiteral*>(e) ||
+        dynamic_cast<FloatLiteral*>(e) || dynamic_cast<BoolLiteral*>(e)) return true;
+    if (auto m = dynamic_cast<MemberAccess*>(e)) return isPureOperand(m->object.get());
+    if (auto u = dynamic_cast<UnaryOp*>(e))
+        return (u->op == "-" || u->op == "+") && isPureOperand(u->operand.get());
+    return false;
+}
+
 // CodeGenerator implementation
 // Marks a source blank line in the generated text (resolved in generateProgram).
 static const char kBlankMarker = '\x01';
@@ -2523,6 +2535,22 @@ void CodeGenerator::generateExpression(Expr* expr) {
     // a < b < c: each operand once, left to right, stopping at the first false comparison.
     // The comparisons themselves are generated like ordinary ones, on named temporaries.
     if (auto chain = dynamic_cast<ChainedComparison*>(expr)) {
+        // Simple operands: no lambda needed (MSVC cannot name nested identical lambdas, C2011)
+        bool all_pure = true;
+        for (auto& operand : chain->operands) if (!isPureOperand(operand.get())) all_pure = false;
+        if (all_pure) {
+            output << "(";
+            for (size_t i = 0; i < chain->ops.size(); ++i) {
+                if (i > 0) output << " && ";
+                output << "(";
+                generateExpression(chain->operands[i].get());
+                output << " " << chain->ops[i] << " ";
+                generateExpression(chain->operands[i + 1].get());
+                output << ")";
+            }
+            output << ")";
+            return;
+        }
         output << "(" << lambdaCapture() << "() -> bool { ";
         auto temp = [&](size_t i) {
             const std::string name = "pycpp_cmp" + std::to_string(i);

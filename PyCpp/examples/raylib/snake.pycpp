@@ -1,110 +1,150 @@
 use <raylib.h>
+from gfx import GameWindow, DrawFrame, draw_text
 
-constexpr CELL_SIZE: int = 25
+# Snake with value types only: a list of Cell structs, enums for direction and phase,
+# RAII for the window and for every frame. No raw pointers needed.
+# (The old linked-list version lives on in snake_linked_list.pycpp.)
+
+constexpr CELL: int = 25
 constexpr COLS: int = 32
 constexpr ROWS: int = 18
+constexpr STEP_TIME: float = 0.12
 
-struct Node:
-    x: int
-    y: int
-    next: *Node
+enum Heading:
+    UP
+    DOWN
+    LEFT
+    RIGHT
 
-def spawn_node(x: int, y: int, next_node: *Node) -> *Node:
-    n: *Node = mem.alloc[Node]()
-    n.x = x
-    n.y = y
-    n.next = next_node
-    return n
+enum Phase:
+    RUNNING
+    DEAD
 
-def free_snake(head: *Node) -> void:
-    curr: *Node = head
-    while curr != nullptr:
-        nxt: *Node = curr.next
-        mem.free(curr)
-        curr = nxt
+struct Cell:
+    x: int = 0
+    y: int = 0
+
+    def __eq__(self, o: Cell) -> bool:
+        return self.x == o.x and self.y == o.y
+
+def opposite(h: Heading) -> Heading:
+    match h:
+        case Heading.UP:
+            return Heading.DOWN
+        case Heading.DOWN:
+            return Heading.UP
+        case Heading.LEFT:
+            return Heading.RIGHT
+        case _:
+            return Heading.LEFT
+
+def delta(h: Heading) -> Cell:
+    match h:
+        case Heading.UP:
+            return Cell(0, -1)
+        case Heading.DOWN:
+            return Cell(0, 1)
+        case Heading.LEFT:
+            return Cell(-1, 0)
+        case _:
+            return Cell(1, 0)
+
+class Snake:
+    def __init__(self):
+        self.body: list[Cell] = [Cell(10, 9), Cell(9, 9), Cell(8, 9)]
+        self.heading: Heading = Heading.RIGHT
+        self.pending: Heading = Heading.RIGHT
+
+    def turn(self, wanted: Heading) -> void:
+        if wanted != opposite(self.heading):
+            self.pending = wanted
+
+    # Moves one cell; returns True when the snake ate the food (so it grows).
+    def step(self, food: Cell) -> bool:
+        self.heading = self.pending
+        d: Cell = delta(self.heading)
+        h: Cell = self.body[0]
+        nxt: Cell = Cell(h.x + d.x, h.y + d.y)
+        self.body.insert(0, nxt)
+        ate: bool = nxt == food
+        if not ate:
+            self.body.pop()
+        return ate
+
+    def hits_wall(self) -> bool:
+        h: Cell = self.body[0]
+        return h.x < 0 or h.x >= COLS or h.y < 0 or h.y >= ROWS
+
+    def hits_self(self) -> bool:
+        h: Cell = self.body[0]
+        for i in range(1, len(self.body)):
+            if self.body[i] == h:
+                return True
+        return False
+
+    def occupies(self, c: Cell) -> bool:
+        for part in self.body:
+            if part == c:
+                return True
+        return False
+
+def random_food(snake: &Snake) -> Cell:
+    while True:
+        c: Cell = Cell(GetRandomValue(0, COLS - 1), GetRandomValue(0, ROWS - 1))
+        if not snake.occupies(c):
+            return c
 
 def main() -> int:
-    InitWindow(COLS * CELL_SIZE, ROWS * CELL_SIZE, "PyCPP Low-Level Pointer Snake")
-    SetTargetFPS(12)
+    win = GameWindow(COLS * CELL, ROWS * CELL, "PyCPP Snake")
 
-    # Manually allocate a 3-segment linked list on the heap
-    head: *Node = spawn_node(10, 9, nullptr)
-    head = spawn_node(11, 9, head)
-    head = spawn_node(12, 9, head)
-
-    dir_x: int = 1
-    dir_y: int = 0
-    food_x: int = randint(1, COLS - 2)
-    food_y: int = randint(1, ROWS - 2)
+    snake: Snake = Snake()
+    food: Cell = random_food(snake)
+    phase: Phase = Phase.RUNNING
     score: int = 0
-    game_over: bool = False
+    best: int = 0
+    tick: float = 0.0
 
     while not WindowShouldClose():
-        if not game_over:
-            if IsKeyPressed(KEY_UP) and dir_y == 0:
-                dir_x = 0
-                dir_y = -1
-            elif IsKeyPressed(KEY_DOWN) and dir_y == 0:
-                dir_x = 0
-                dir_y = 1
-            elif IsKeyPressed(KEY_LEFT) and dir_x == 0:
-                dir_x = -1
-                dir_y = 0
-            elif IsKeyPressed(KEY_RIGHT) and dir_x == 0:
-                dir_x = 1
-                dir_y = 0
+        if IsKeyPressed(KEY_UP) or IsKeyPressed(KEY_W):
+            snake.turn(Heading.UP)
+        elif IsKeyPressed(KEY_DOWN) or IsKeyPressed(KEY_S):
+            snake.turn(Heading.DOWN)
+        elif IsKeyPressed(KEY_LEFT) or IsKeyPressed(KEY_A):
+            snake.turn(Heading.LEFT)
+        elif IsKeyPressed(KEY_RIGHT) or IsKeyPressed(KEY_D):
+            snake.turn(Heading.RIGHT)
 
-            next_x: int = head.x + dir_x
-            next_y: int = head.y + dir_y
+        match phase:
+            case Phase.RUNNING:
+                tick += GetFrameTime()
+                if tick >= STEP_TIME:
+                    tick = 0.0
+                    if snake.step(food):
+                        score += 10
+                        food = random_food(snake)
+                    if snake.hits_wall() or snake.hits_self():
+                        phase = Phase.DEAD
+                        if score > best:
+                            best = score
+            case Phase.DEAD:
+                if IsKeyPressed(KEY_R):
+                    snake = Snake()
+                    food = random_food(snake)
+                    score = 0
+                    tick = 0.0
+                    phase = Phase.RUNNING
 
-            # Wall collision check
-            if next_x < 0 or next_x >= COLS or next_y < 0 or next_y >= ROWS:
-                game_over = True
+        frame = DrawFrame(BLACK)
+        DrawRectangle(food.x * CELL, food.y * CELL, CELL - 2, CELL - 2, RED)
 
-            # Self-collision check by walking raw pointers
-            check: *Node = head
-            while check != nullptr:
-                if check.x == next_x and check.y == next_y:
-                    game_over = True
-                check = check.next
-
-            if not game_over:
-                # Allocate new head node on the heap
-                head = spawn_node(next_x, next_y, head)
-
-                if next_x == food_x and next_y == food_y:
-                    score += 10
-                    food_x = randint(1, COLS - 2)
-                    food_y = randint(1, ROWS - 2)
-                else:
-                    # Walk to second-to-last node and mem.free() the tail
-                    curr: *Node = head
-                    while curr.next != nullptr and curr.next.next != nullptr:
-                        curr = curr.next
-                    mem.free(curr.next)
-                    curr.next = nullptr
-
-        BeginDrawing()
-        ClearBackground(BLACK)
-
-        # Draw food
-        DrawRectangle(food_x * CELL_SIZE, food_y * CELL_SIZE, CELL_SIZE - 2, CELL_SIZE - 2, RED)
-
-        # Walk the heap-allocated linked list and draw every segment
-        seg: *Node = head
         is_head: bool = True
-        while seg != nullptr:
-            col: Color = GREEN if is_head else LIME
-            DrawRectangle(seg.x * CELL_SIZE, seg.y * CELL_SIZE, CELL_SIZE - 2, CELL_SIZE - 2, col)
+        for part in snake.body:
+            tint: Color = GREEN if is_head else LIME
+            DrawRectangle(part.x * CELL, part.y * CELL, CELL - 2, CELL - 2, tint)
             is_head = False
-            seg = seg.next
 
-        if game_over:
-            DrawText("GAME OVER! Close window to free heap.", 170, 200, 22, RAYWHITE)
+        draw_text(f"Score: {score}   Best: {best}", 8, 6, 20, RAYWHITE)
+        if phase == Phase.DEAD:
+            draw_text("GAME OVER - press R to restart", 170, 200, 26, RAYWHITE)
 
-        EndDrawing()
-
-    # Clean up every remaining heap node before exit
-    free_snake(head)
-    CloseWindow()
     return 0

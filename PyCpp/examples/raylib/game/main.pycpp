@@ -1,80 +1,102 @@
 use <raylib.h>
+from gfx import GameWindow, DrawFrame, draw_text
 from vec2 import Vec2
 from player import Player
 from enemy import Enemy
 from bullet import Bullet
 
-def main() -> int:
-    SetConfigFlags(FLAG_VSYNC_HINT)
-    InitWindow(800, 600, "PyCPP Space Defender")
-    SetTargetFPS(60)
+enum GameState:
+    TITLE
+    PLAYING
+    GAME_OVER
 
-    # Use a list to hold our enemies and bullets
+def fresh_player() -> Player:
+    return Player(Vec2(380.0, 540.0))
+
+def main() -> int:
+    win = GameWindow(800, 600, "PyCPP Space Defender")
+
     enemies: list[Enemy] = []
     bullets: list[Bullet] = []
-
-    hero: Player = Player(Vec2(380.0, 540.0))
+    hero: Player = fresh_player()
+    state: GameState = GameState.TITLE
     spawn_timer: float = 0.0
-    game_over: bool = false
+    score: int = 0
+    lives: int = 3
 
-    while !WindowShouldClose():
-        # Calculate delta time in seconds
+    while not WindowShouldClose():
         delta: float = GetFrameTime()
 
-        if game_over == false:
-            hero.update(delta)
-            
-            # --- SHOOTING ---
-            if IsKeyDown(KEY_SPACE) and hero.shoot_cooldown <= 0:
-                bullets.append(Bullet(Vec2(hero.pos.x + 17.0, hero.pos.y - 10.0)))
-                hero.shoot_cooldown = 0.2
+        match state:
+            case GameState.TITLE:
+                if IsKeyPressed(KEY_ENTER):
+                    state = GameState.PLAYING
+            case GameState.PLAYING:
+                hero.update(delta)
 
-            # --- SPAWN ENEMIES ---
-            spawn_timer += delta
-            if spawn_timer > 1.0:
-                spawn_timer = 0.0
-                random_x: float = float(GetRandomValue(0, 770))
-                enemies.append(Enemy(Vec2(random_x, -30.0)))
+                if IsKeyDown(KEY_SPACE) and hero.shoot_cooldown <= 0:
+                    bullets.append(Bullet(Vec2(hero.pos.x + 17.0, hero.pos.y - 10.0)))
+                    hero.shoot_cooldown = 0.2
 
-            # --- UPDATE BULLETS ---
-            for b in bullets:
-                b.update(delta)
-            
-            # --- UPDATE ENEMIES ---
-            for e in enemies:
-                e.update(delta)
+                spawn_timer += delta
+                if spawn_timer > 1.0:
+                    spawn_timer = 0.0
+                    random_x: float = float(GetRandomValue(0, 770))
+                    enemies.append(Enemy(Vec2(random_x, -30.0)))
 
-            # --- CHECK COLLISIONS ---
-            for b in bullets:
+                for b in bullets:
+                    b.update(delta)
                 for e in enemies:
-                    if b.active and e.active and CheckCollisionRecs(b.get_rect(), e.get_rect()):
-                        b.active = false
-                        e.active = false
+                    e.update(delta)
 
-            for e in enemies:
-                if e.active and CheckCollisionRecs(hero.get_rect(), e.get_rect()):
-                    game_over = true
+                # an enemy that is inactive below the screen got away: it costs a life
+                for e in enemies:
+                    if (not e.active) and e.pos.y > 600:
+                        lives -= 1
 
-            # --- CLEANUP ---
-            # Keep only the bullets and enemies that are still active
-            bullets = [b for b in bullets if b.active]
-            enemies = [e for e in enemies if e.active]
+                for b in bullets:
+                    for e in enemies:
+                        if b.active and e.active and CheckCollisionRecs(b.get_rect(), e.get_rect()):
+                            b.active = False
+                            e.active = False
+                            score += 100
 
-        # --- DRAW ---
-        BeginDrawing()
-        ClearBackground(BLACK)
+                for e in enemies:
+                    if e.active and CheckCollisionRecs(hero.get_rect(), e.get_rect()):
+                        e.active = False
+                        lives -= 1
 
-        if game_over:
-            DrawText("GAME OVER", 250, 280, 40, RED)
-            DrawText("Press ESC to quit", 280, 330, 20, LIGHTGRAY)
-        else:
-            hero.draw()
-            for b in bullets:
-                b.draw()
-            for e in enemies:
-                e.draw()
+                bullets = [b for b in bullets if b.active]
+                enemies = [e for e in enemies if e.active]
 
-        EndDrawing()
+                if lives <= 0:
+                    state = GameState.GAME_OVER
+            case GameState.GAME_OVER:
+                if IsKeyPressed(KEY_R):
+                    hero = fresh_player()
+                    enemies.clear()
+                    bullets.clear()
+                    spawn_timer = 0.0
+                    score = 0
+                    lives = 3
+                    state = GameState.PLAYING
 
-    CloseWindow()
+        frame = DrawFrame(BLACK)
+        match state:
+            case GameState.TITLE:
+                draw_text("SPACE DEFENDER", 220, 240, 50, RAYWHITE)
+                draw_text("ENTER to start - arrows to move - SPACE to shoot", 160, 320, 22, LIGHTGRAY)
+            case GameState.PLAYING:
+                hero.draw()
+                for b in bullets:
+                    b.draw()
+                for e in enemies:
+                    e.draw()
+                draw_text(f"Score: {score}", 10, 10, 20, WHITE)
+                draw_text(f"Lives: {lives}", 690, 10, 20, RED)
+            case GameState.GAME_OVER:
+                draw_text("GAME OVER", 250, 260, 40, RED)
+                draw_text(f"Final score: {score}", 285, 315, 24, LIGHTGRAY)
+                draw_text("Press R to restart", 290, 350, 20, LIGHTGRAY)
+
     return 0

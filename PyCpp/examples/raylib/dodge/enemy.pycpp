@@ -2,17 +2,21 @@ use <raylib.h>
 from player import Player
 
 class Enemy:
-    def __init__(self, start_x: float, size: float, speed: float):
-        self.x: float = start_x
+    def __init__(self, x: float, size: float, speed: float, world_w: float, world_h: float):
+        self.x: float = x
         self.y: float = -size
         self.size: float = size
         self.speed: float = speed
+        self.world_w: float = world_w
+        self.world_h: float = world_h
 
+    # Falls; when it leaves the screen it respawns on top, a bit faster, and scores a point.
     def update(self, player: &Player) -> void:
         self.y += self.speed
-        if self.y > 600:
+        if self.y > self.world_h:
             self.y = -self.size
-            self.x = float(GetRandomValue(0, 760))
+            self.x = float(GetRandomValue(0, int(self.world_w - self.size)))
+            self.speed += 0.15
             player.score += 1
 
     def draw(self) -> void:

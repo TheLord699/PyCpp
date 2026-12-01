@@ -1,43 +1,84 @@
 use <raylib.h>
 
+from gfx import GameWindow, DrawFrame, draw_text
 from player import Player
 from enemy import Enemy
 
+constexpr WIDTH: int = 800
+constexpr HEIGHT: int = 600
+constexpr MAX_ENEMIES: int = 6
+
+enum GameState:
+    TITLE
+    PLAYING
+    GAME_OVER
+
+def spawn_enemy() -> Enemy:
+    x: float = float(GetRandomValue(0, WIDTH - 40))
+    speed: float = 3.0 + float(GetRandomValue(0, 25)) / 10.0
+    return Enemy(x, 40.0, speed, float(WIDTH), float(HEIGHT))
+
+def reset_game(hero: &Player, enemies: &list[Enemy]) -> void:
+    hero.reset()
+    enemies.clear()
+    enemies.append(spawn_enemy())
+
+def draw_world(hero: &Player, enemies: &list[Enemy]) -> void:
+    hero.draw()
+    for e in enemies:
+        e.draw()
+
 def main() -> int:
-    SetConfigFlags(FLAG_VSYNC_HINT)
-    InitWindow(800, 600, "PyCPP Multi-File Dodge")
-    SetTargetFPS(60)
+    win = GameWindow(WIDTH, HEIGHT, "PyCPP Dodge")
 
-    hero: Player = Player(400.0, 550.0, 40.0)
-    hazard: Enemy = Enemy(400.0, 40.0, 4.0)
+    hero: Player = Player(400.0, 550.0, 40.0, float(WIDTH), float(HEIGHT))
+    enemies: list[Enemy] = []
+    state: GameState = GameState.TITLE
+    best: int = 0
 
-    game_over: bool = false
+    while not WindowShouldClose():
+        # ---- update ----
+        match state:
+            case GameState.TITLE:
+                if IsKeyPressed(KEY_ENTER):
+                    reset_game(hero, enemies)
+                    state = GameState.PLAYING
+            case GameState.PLAYING:
+                hero.update()
+                for e in enemies:
+                    e.update(hero)
+                    if CheckCollisionRecs(hero.get_rect(), e.get_rect()):
+                        state = GameState.GAME_OVER
 
-    while WindowShouldClose() == false:
-        if game_over == false:
-            hero.update()
-            hazard.update(hero)
+                # one more enemy every 5 points, up to MAX_ENEMIES
+                wanted: int = 1 + hero.score // 5
+                if wanted > MAX_ENEMIES:
+                    wanted = MAX_ENEMIES
+                if len(enemies) < wanted:
+                    enemies.append(spawn_enemy())
 
-            if CheckCollisionRecs(hero.get_rect(), hazard.get_rect()):
-                game_over = true
-        else:
-            if IsKeyPressed(KEY_R):
-                hero = Player(400.0, 550.0, 40.0)
-                hazard = Enemy(400.0, 40.0, 4.0)
-                game_over = false
+                if state == GameState.GAME_OVER and hero.score > best:
+                    best = hero.score
+            case GameState.GAME_OVER:
+                if IsKeyPressed(KEY_R):
+                    reset_game(hero, enemies)
+                    state = GameState.PLAYING
 
-        BeginDrawing()
-        ClearBackground(BLACK)
+        # ---- draw (EndDrawing runs when `frame` goes out of scope) ----
+        frame = DrawFrame(BLACK)
+        match state:
+            case GameState.TITLE:
+                draw_text("PYCPP DODGE", 250, 220, 50, RAYWHITE)
+                draw_text("Press ENTER to start", 270, 300, 24, LIGHTGRAY)
+                draw_text(f"Best: {best}", 340, 350, 24, GOLD)
+            case GameState.PLAYING:
+                draw_world(hero, enemies)
+                draw_text(f"Score: {hero.score}", 10, 10, 20, WHITE)
+                draw_text(f"Enemies: {len(enemies)}", 10, 35, 20, SKYBLUE)
+            case GameState.GAME_OVER:
+                draw_world(hero, enemies)
+                draw_text("GAME OVER", 250, 250, 40, RED)
+                draw_text(f"Score {hero.score}   Best {best}", 270, 305, 24, LIGHTGRAY)
+                draw_text("Press R to restart", 290, 345, 20, LIGHTGRAY)
 
-        if game_over:
-            DrawText("GAME OVER", 250, 280, 40, RED)
-            DrawText("Press R to Restart or ESC to quit", 200, 330, 20, LIGHTGRAY)
-        else:
-            hero.draw()
-            hazard.draw()
-            DrawText(TextFormat("Score: %d", hero.score), 10, 10, 20, WHITE)
-
-        EndDrawing()
-
-    CloseWindow()
     return 0

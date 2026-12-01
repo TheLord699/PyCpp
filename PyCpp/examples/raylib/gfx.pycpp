@@ -1,0 +1,25 @@
+use <raylib.h>
+
+# RAII helpers shared by the raylib examples.
+#   GameWindow  opens the window when created and closes it when it goes out of scope.
+#   DrawFrame   calls BeginDrawing()/ClearBackground() when created and EndDrawing()
+#               when it goes out of scope, so a frame can never be left open.
+class GameWindow:
+    def __init__(self, width: int, height: int, caption: str, fps: int = 60):
+        SetConfigFlags(FLAG_VSYNC_HINT)
+        InitWindow(width, height, caption.c_str())
+        SetTargetFPS(fps)
+
+    def __del__(self):
+        CloseWindow()
+
+class DrawFrame:
+    def __init__(self, background: Color):
+        BeginDrawing()
+        ClearBackground(background)
+
+    def __del__(self):
+        EndDrawing()
+
+def draw_text(msg: str, x: int, y: int, size: int, tint: Color) -> void:
+    DrawText(msg.c_str(), x, y, size, tint)

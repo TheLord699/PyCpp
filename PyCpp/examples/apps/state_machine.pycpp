@@ -1,0 +1,72 @@
+# A vending machine as an explicit state machine: two enums, match on the current state,
+# and an RAII Trace object whose __del__ prints when each handler call ends.
+
+constexpr PRICE: int = 2
+
+enum State:
+    IDLE
+    SELECTING
+    DISPENSING
+
+enum Event:
+    COIN
+    SELECT
+    CANCEL
+    TAKE
+
+class Trace:
+    def __init__(self, label: str):
+        self.label: str = label
+        print("  enter", label)
+
+    def __del__(self):
+        print("  leave", self.label)
+
+class Machine:
+    def __init__(self):
+        self.state: State = State.IDLE
+        self.credit: int = 0
+        self.sold: int = 0
+
+    def handle(self, event: Event) -> void:
+        trace = Trace("handle " + event.name)
+        match self.state:
+            case State.IDLE:
+                if event == Event.COIN:
+                    self.credit += 1
+                    self.state = State.SELECTING
+                else:
+                    print("  insert a coin first")
+            case State.SELECTING:
+                if event == Event.COIN:
+                    self.credit += 1
+                elif event == Event.SELECT:
+                    if self.credit >= PRICE:
+                        self.credit -= PRICE
+                        self.state = State.DISPENSING
+                    else:
+                        print("  not enough credit")
+                elif event == Event.CANCEL:
+                    print("  refunded", self.credit)
+                    self.credit = 0
+                    self.state = State.IDLE
+            case State.DISPENSING:
+                if event == Event.TAKE:
+                    self.sold += 1
+                    self.state = State.SELECTING if self.credit > 0 else State.IDLE
+                else:
+                    print("  take your item first")
+
+def main() -> int:
+    defer print("machine shut down")
+
+    script: list[Event] = [Event.SELECT, Event.COIN, Event.SELECT, Event.COIN,
+                           Event.SELECT, Event.CANCEL, Event.TAKE]
+    machine = Machine()
+    for ev in script:
+        print(f"> {ev.name}")
+        machine.handle(ev)
+        print(f"  state={machine.state.name} credit={machine.credit}")
+
+    print("sold:", machine.sold)
+    return 0

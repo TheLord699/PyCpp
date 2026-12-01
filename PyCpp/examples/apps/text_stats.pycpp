@@ -1,0 +1,44 @@
+# Word statistics: string methods, dict counting, tuples, sorted(reverse=True),
+# slicing, set and list comprehensions, max(key=len), str.join.
+
+def normalize(word: str) -> str:
+    return word.lower().strip(".,;:!?\"'()-")
+
+def count_words(text: str) -> dict[str, int]:
+    freq: dict[str, int] = {}
+    for raw in text.split():
+        word: str = normalize(raw)
+        if word == "":
+            continue
+        freq[word] = freq.get(word, 0) + 1
+    return freq
+
+def top_words(freq: &dict[str, int], n: int) -> list[tuple[int, str]]:
+    pairs: list[tuple[int, str]] = []
+    for word, count in freq.items():
+        pairs.append((count, word))
+    ranked: list[tuple[int, str]] = sorted(pairs, reverse=True)
+    return ranked[:n]
+
+def main() -> int:
+    text: str = "The quick brown fox jumps over the lazy dog. The dog sleeps; the fox runs!"
+    freq: dict[str, int] = count_words(text)
+
+    print(f"{len(freq)} distinct words in {len(text.split())} total")
+    print("preview:", text[:20] + "...")
+
+    top: list[tuple[int, str]] = top_words(freq, 3)
+    rank: int = 1
+    for count, word in top:
+        bar: str = "#" * count
+        print(f"{rank}. {word:<6} {bar}")
+        rank += 1
+
+    words: list[str] = [normalize(w) for w in text.split()]
+    unique: set[str] = {w for w in words}
+    longest: str = max(words, key=len)
+    print("unique:", len(unique), "longest:", longest)
+
+    headline: str = " ".join([w.capitalize() for w in words[:4]])
+    print(headline)
+    return 0

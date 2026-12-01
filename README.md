@@ -1328,7 +1328,8 @@ regression tests in `PyCpp/tests/language/`, which double as small examples.
 | `nesting` | Nested control flow and imports across modules. |
 | `module_regression` | Regression checks for duplicate exported names across imported modules through distinct module-qualified imports. |
 | `low_level` | Allocation, references, pointer arithmetic, pointer chains, `defer`, `match`, and assertions. |
-| `raylib` | Window drawing, particles, Snake, Dodge, and a multi-file Space Defender project. |
+| `raylib` | RAII window/frame helpers (`gfx.pycpp`), particles, Snake (enums + structs), Dodge and Space Defender (enum game states, `match`, RAII), plus the old linked-list Snake. |
+| `apps` | Larger console programs: an inventory, text statistics and a vending state machine. |
 | `errors` | One file per kind of compile error, to see what PyCPP's diagnostics look like. |
 
 ### Running the examples

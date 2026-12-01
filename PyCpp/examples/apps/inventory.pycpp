@@ -1,0 +1,91 @@
+# A small inventory: enums, classes, a dict, exceptions, sorting with key lambdas,
+# comprehensions, f-strings with format specs, and a custom __str__.
+
+enum Kind:
+    WEAPON
+    ARMOR
+    POTION
+
+class InventoryError(Exception):
+    def __init__(self, message: str):
+        self.code: int = 3
+
+class Item:
+    def __init__(self, name: str, kind: Kind, weight: float, price: int):
+        self.name: str = name
+        self.kind: Kind = kind
+        self.weight: float = weight
+        self.price: int = price
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.kind.name}) {self.weight:.1f}kg {self.price}g"
+
+class Inventory:
+    def __init__(self, capacity: float):
+        self.capacity: float = capacity
+        self.items: list[Item] = []
+        self.counts: dict[str, int] = {}
+
+    def weight(self) -> float:
+        total: float = 0.0
+        for item in self.items:
+            total += item.weight
+        return total
+
+    def pick_up(self, item: Item) -> void:
+        if self.weight() + item.weight > self.capacity:
+            raise InventoryError(f"too heavy: {item.name}")
+        self.items.append(item)
+        self.counts[item.name] = self.counts.get(item.name, 0) + 1
+
+    def most_valuable(self) -> Item:
+        if len(self.items) == 0:
+            raise InventoryError("nothing to compare")
+        return max(self.items, key=lambda it: it.price)
+
+def report(inv: &Inventory) -> void:
+    print(f"--- inventory: {inv.weight():.1f}/{inv.capacity:.1f} kg ---")
+    ranked: list[Item] = sorted(inv.items, key=lambda it: it.price, reverse=True)
+    for item in ranked:
+        print("  ", item)
+
+    by_kind: dict[str, int] = {}
+    for item in inv.items:
+        by_kind[item.kind.name] = by_kind.get(item.kind.name, 0) + 1
+    for kind_name, n in by_kind.items():
+        print(f"  {kind_name:<8} x{n}")
+
+def main() -> int:
+    inv: Inventory = Inventory(20.0)
+    loot: list[Item] = [
+        Item("Iron Sword", Kind.WEAPON, 6.5, 120),
+        Item("Leather Armor", Kind.ARMOR, 9.0, 80),
+        Item("Healing Potion", Kind.POTION, 0.5, 25),
+        Item("Healing Potion", Kind.POTION, 0.5, 25),
+        Item("Plate Mail", Kind.ARMOR, 18.0, 400),
+        Item("Mana Potion", Kind.POTION, 0.5, 40),
+    ]
+
+    for item in loot:
+        try:
+            inv.pick_up(item)
+            print("picked up", item)
+        except InventoryError as e:
+            print("skipped:", e)
+
+    report(inv)
+
+    best: Item = inv.most_valuable()
+    print("most valuable:", best)
+
+    cheap: list[str] = [it.name for it in inv.items if it.price < 100]
+    print("cheap:", cheap)
+    print("potions owned:", inv.counts.get("Healing Potion", 0))
+
+    empty: Inventory = Inventory(1.0)
+    try:
+        empty.most_valuable()
+    except InventoryError as e:
+        print("empty inventory:", e)
+
+    return 0

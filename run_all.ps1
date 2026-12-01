@@ -77,6 +77,10 @@ $tests = @(
     @{ Id = 25; Keys = @("game", "raylib-game");                       Title = "25. raylib game";      Run = { Run "25. raylib game"      "raylib\game"  "main.pycpp"      $gui }; Gui = $true }
     @{ Id = 26; Keys = @("particles", "raylib-particles");             Title = "26. raylib particles"; Run = { Run "26. raylib particles" "raylib"       "particles.pycpp" $gui }; Gui = $true }
     @{ Id = 27; Keys = @("snake", "raylib-snake");                     Title = "27. raylib snake";     Run = { Run "27. raylib snake"     "raylib"       "snake.pycpp"     $gui }; Gui = $true }
+    @{ Id = 28; Keys = @("inventory", "app-inventory"); Title = "28. app: inventory"; Run = { Run "28. app: inventory" "apps" "inventory.pycpp" } }
+    @{ Id = 29; Keys = @("text_stats", "text-stats", "stats"); Title = "29. app: text stats"; Run = { Run "29. app: text stats" "apps" "text_stats.pycpp" } }
+    @{ Id = 30; Keys = @("state_machine", "state-machine", "machine"); Title = "30. app: state machine"; Run = { Run "30. app: state machine" "apps" "state_machine.pycpp" } }
+    @{ Id = 31; Keys = @("snake_linked_list", "linked-list"); Title = "31. raylib snake (linked list)"; Run = { Run "31. raylib snake (linked list)" "raylib" "snake_linked_list.pycpp" $gui }; Gui = $true }
 )
 
 # --- Resolve which tests to run -----------------------------------------

@@ -1,4 +1,12 @@
 use <raylib.h>
+from gfx import GameWindow, DrawFrame, draw_text
+
+constexpr WIDTH: int = 800
+constexpr HEIGHT: int = 450
+
+enum Mode:
+    BOUNCE
+    GRAVITY
 
 struct Particle:
     x: float
@@ -8,59 +16,65 @@ struct Particle:
     radius: float
     color: Color
 
-def update_particle(p: &Particle, width: int, height: int) -> void:
-    p.x += p.vx
-    p.y += p.vy
+    def advance(self, mode: Mode) -> void:
+        if mode == Mode.GRAVITY:
+            self.vy += 0.25
 
-    if p.x - p.radius <= 0.0 or p.x + p.radius >= width:
-        p.vx = -p.vx
-    if p.y - p.radius <= 0.0 or p.y + p.radius >= height:
-        p.vy = -p.vy
+        self.x += self.vx
+        self.y += self.vy
+
+        if self.x - self.radius <= 0.0 or self.x + self.radius >= WIDTH:
+            self.vx = -self.vx
+        if self.y - self.radius <= 0.0:
+            self.vy = -self.vy
+        if self.y + self.radius >= HEIGHT:
+            self.y = HEIGHT - self.radius
+            self.vy = -self.vy * 0.9
+
+def make_particle(x: float, y: float, colors: const &list[Color]) -> Particle:
+    vx: float = float(randint(-5, 5))
+    vy: float = float(randint(-5, 5))
+    if vx == 0.0:
+        vx = 2.0
+    if vy == 0.0:
+        vy = -2.0
+    pick: Color = colors[randint(0, len(colors) - 1)]
+    return Particle(x, y, vx, vy, float(randint(4, 10)), pick)
 
 def main() -> int:
-    width: int = 800
-    height: int = 450
-    InitWindow(width, height, "PyCPP Particle Stress Test")
-    SetTargetFPS(60)
+    win = GameWindow(WIDTH, HEIGHT, "PyCPP Particles")
 
     palette: list[Color] = [RED, ORANGE, GOLD, LIME, SKYBLUE, VIOLET, MAGENTA]
     particles: list[Particle] = []
+    mode: Mode = Mode.BOUNCE
 
     for i in range(150):
-        px: float = randint(40, width - 40)
-        py: float = randint(40, height - 40)
-        vx: float = randint(-5, 5)
-        vy: float = randint(-5, 5)
-        if vx == 0.0:
-            vx = 2.0
-        if vy == 0.0:
-            vy = -2.0
-        col: Color = palette[randint(0, len(palette) - 1)]
-        particles.append(Particle(px, py, vx, vy, randint(4, 10), col))
+        particles.append(make_particle(float(randint(40, WIDTH - 40)), float(randint(40, HEIGHT - 40)), palette))
 
     while not WindowShouldClose():
-        # Click anywhere to spawn a burst of 25 more particles!
+        if IsKeyPressed(KEY_SPACE):
+            match mode:
+                case Mode.BOUNCE:
+                    mode = Mode.GRAVITY
+                case _:
+                    mode = Mode.BOUNCE
+
         if IsMouseButtonPressed(MOUSE_BUTTON_LEFT):
             mx: float = GetMouseX()
             my: float = GetMouseY()
             for i in range(25):
-                vx: float = randint(-6, 6)
-                vy: float = randint(-6, 6)
-                col: Color = palette[randint(0, len(palette) - 1)]
-                particles.append(Particle(mx, my, vx, vy, randint(4, 9), col))
-
-        for i in range(len(particles)):
-            update_particle(particles[i], width, height)
-
-        BeginDrawing()
-        ClearBackground(BLACK)
+                particles.append(make_particle(mx, my, palette))
 
         for p in particles:
-            DrawCircle(p.x, p.y, p.radius, p.color)
+            p.advance(mode)
 
+        if len(particles) > 1200:
+            del particles[0:100]        # drop the oldest hundred
+
+        frame = DrawFrame(BLACK)
+        for p in particles:
+            DrawCircle(int(p.x), int(p.y), p.radius, p.color)
         DrawFPS(10, 10)
-        DrawText("Left-click to spawn more particles!", 10, 35, 20, RAYWHITE)
-        EndDrawing()
+        draw_text(f"Particles: {len(particles)}   Mode: {mode.name}   (SPACE toggles, click spawns)", 10, 35, 20, RAYWHITE)
 
-    CloseWindow()
     return 0

@@ -1,0 +1,10 @@
+# expect-exit: 1
+# expect-stderr: error[E0121]: 'xs' changes size (xs.remove()) while the loop goes through it
+# expect-stderr: loop over a copy
+def main() -> int:
+    xs = [1, 2, 3, 4]
+    for x in xs:
+        if x % 2 == 0:
+            xs.remove(x)
+    print(xs)
+    return 0

@@ -1,0 +1,46 @@
+# expect-stdout: ['c']
+# expect-stdout: ['y', 'z']
+# expect-stdout: True True
+# expect-stdout: [1, 4] {'a': 5}
+# expect-no-stderr: warning
+# expect-no-stderr: error
+# Code the lifetime checker must accept: values given back after a move, moves on some paths
+# only, a move right before `break`, `is None` after a move, changing a list then breaking out,
+# assigning existing dict keys, looping over a copy.
+def consume(names: list[str]) -> int:
+    return len(names)
+
+def main() -> int:
+    names = ["a", "b"]
+    if len(names) > 1:
+        consume(move(names))
+        names = ["c"]
+    print(names)
+    others = ["x"]
+    for i in range(2):
+        consume(move(others))
+        others = ["y", "z"]
+    print(others)
+    last = ["q"]
+    while True:
+        consume(move(last))
+        break
+    b = box[int](5)
+    c = move(b)
+    print(b is None, c is not None)
+    xs = [1, 2, 3, 4]
+    for x in xs:
+        if x == 2:
+            xs.remove(x)
+            break
+    for x in list(xs):
+        if x == 3:
+            xs.remove(x)
+    d = {"a": 1}
+    for k in d:
+        d[k] = 5
+    print(xs, d)
+    p = mem.alloc[int](3)
+    defer mem.free(p)
+    print(*p)
+    return 0

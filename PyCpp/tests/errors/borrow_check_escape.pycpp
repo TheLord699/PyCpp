@@ -1,0 +1,16 @@
+# expect-exit: 1
+# expect-stderr: error[E0123]: the borrowed pointer 'other' is stored in 'self.next'
+# pycpp: borrow-check
+class Node:
+    def __init__(self, v: int):
+        self.v = v
+        self.next: *Node = None
+
+    def link(self, other: *Node):
+        self.next = other
+
+def main() -> int:
+    a = Node(1)
+    b = Node(2)
+    a.link(&b)
+    return 0

@@ -1,0 +1,15 @@
+# expect-exit: 1
+# expect-stderr: error[E0120]: this returns a pointer to the object owned by the local box 'e'
+# expect-stderr: change the return type to box[T]
+class Enemy:
+    def __init__(self, hp: int):
+        self.hp = hp
+
+def spawn() -> *Enemy:
+    e = box[Enemy](10)
+    return e
+
+def main() -> int:
+    p = spawn()
+    print(p.hp)
+    return 0

@@ -1,0 +1,6 @@
+# expect-stdout: hi
+# expect-exit: 0
+def main():
+    print("hi")
+    if 1 > 2:
+        return

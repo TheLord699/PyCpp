@@ -1,0 +1,14 @@
+# expect-exit: 1
+# expect-stderr: error[E0119]: 'p' is freed twice
+# expect-stderr: it was already freed at line 12
+class Node:
+    def __init__(self, v: int):
+        self.v = v
+
+def main() -> int:
+    p = mem.alloc[Node](4)
+    if p.v > 10:
+        p.v = 0
+    mem.free(p)
+    mem.free(p)
+    return 0

@@ -1,0 +1,12 @@
+# expect-exit: 1
+# expect-stderr: error[E0124]: a weak[Enemy] does not keep its object alive, so '.hp' cannot be used on it directly
+# expect-stderr: s = w.lock()
+class Enemy:
+    def __init__(self, hp: int):
+        self.hp = hp
+
+def main() -> int:
+    s = shared[Enemy](3)
+    w: weak[Enemy] = s
+    print(w.hp)
+    return 0

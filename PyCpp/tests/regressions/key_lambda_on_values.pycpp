@@ -1,0 +1,18 @@
+# expect-stdout: ['a', 'b', 'c']
+# expect-stdout: c c a
+# Key functions call (non-const) methods on class values in sort, sorted, min and max
+class P:
+    def __init__(self, n: int, name: str):
+        self.n = n
+        self.name = name
+
+    def score(self) -> int:
+        return self.n * 2
+
+def main() -> int:
+    ps = [P(3, "c"), P(1, "a"), P(2, "b")]
+    ps.sort(key=lambda p: p.score())
+    print([p.name for p in ps])
+    s = sorted(ps, key=lambda p: -p.score())
+    print(s[0].name, max(ps, key=lambda p: p.score()).name, min(ps, key=lambda p: p.n).name)
+    return 0

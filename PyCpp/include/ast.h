@@ -173,6 +173,8 @@ public:
     // used to give list literal operands a type ("std::vector<float>"); may be empty.
     std::string seq_op;
     std::string seq_type;
+    // `self.x = value` in __init__: the member's type as the analyzer inferred it (null if unknown)
+    std::unique_ptr<Type> member_type;
     void accept(ASTVisitor& visitor) override;
 };
 
@@ -206,12 +208,14 @@ public:
 class ListLiteral : public Expr {
 public:
     std::vector<std::unique_ptr<Expr>> elements;
+    std::string element_type;   // set by the analyzer for move-only elements (C++ type): built by moving
     void accept(ASTVisitor& visitor) override;
 };
 
 class DictLiteral : public Expr {
 public:
     std::vector<std::pair<std::unique_ptr<Expr>, std::unique_ptr<Expr>>> items;
+    std::string key_type, value_type;   // set by the analyzer for move-only values (C++ types): built by moving
     void accept(ASTVisitor& visitor) override;
 };
 
@@ -631,5 +635,18 @@ public:
     virtual void visit(EnumDef&) {}
     virtual void visit(DelStmt&) {}
 };
+
+
+// ---- Walking the tree (used by the lifetime checker and the code generator) ----
+#include <functional>
+namespace pycpp {
+// f(e) for e and every expression inside it, outer before inner. Lambda bodies are included.
+void forEachExpr(Expr* e, const std::function<void(Expr*)>& f);
+// f(e) for every expression in the statement, including nested statements (also the bodies of
+// nested functions and classes, so a use there is never missed).
+void forEachExprInStmt(Stmt* s, const std::function<void(Expr*)>& f);
+// How many times `name` appears as an identifier in these statements
+int countNameUses(const std::vector<std::unique_ptr<Stmt>>& body, const std::string& name);
+}
 
 #endif

@@ -1,0 +1,11 @@
+# expect-exit: 1
+# expect-stderr: error[E0114]: cannot infer the type of the member 'items' from an empty collection
+# expect-stderr: self.items: list[int] = []
+class Bag:
+    def __init__(self):
+        self.items = []
+
+def main() -> int:
+    b = Bag()
+    print(len(b.items))
+    return 0

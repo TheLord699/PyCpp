@@ -1,0 +1,32 @@
+# args: --borrow-check
+# expect-stdout: 3 9 orc
+# expect-no-stderr: error
+# Strict mode accepts code whose ownership is clear: boxes own, & and *T only lend.
+class Enemy:
+    def __init__(self, name: str, hp: int):
+        self.name = name
+        self.hp = hp
+
+class World:
+    def __init__(self):
+        self.enemies: list[box[Enemy]] = []
+
+    def spawn(self, e: box[Enemy]):
+        self.enemies.append(move(e))
+
+def strongest(w: &World) -> *Enemy:
+    best: *Enemy = None
+    for e in w.enemies:
+        if best is None or e.hp > best.hp:
+            best = e
+    return best
+
+def main() -> int:
+    w = World()
+    w.spawn(box[Enemy]("orc", 9))
+    w.spawn(box[Enemy]("imp", 3))
+    p = mem.alloc[int](3)
+    defer mem.free(p)
+    b = strongest(w)
+    print(*p, b.hp, b.name)
+    return 0

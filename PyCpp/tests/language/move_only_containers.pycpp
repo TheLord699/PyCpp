@@ -1,0 +1,71 @@
+# expect-stdout: total 5.0
+# expect-stdout: sorted [0.0, 1.0, 4.0]
+# expect-stdout: largest 4.0
+# expect-stdout: popped square 2
+# expect-stdout: dict y 2
+# expect-stdout: taken x 1
+# expect-stdout: inventory 2 True
+# expect-stdout: moved inventory 2
+# expect-stdout: panes in pane True
+# Lists and dicts of box[T], sort/min with key lambdas, pop moving out, classes holding boxes
+class Shape:
+    def __init__(self, name: str):
+        self.name = name
+
+    def area(self) -> float:
+        return 0.0
+
+class Square(Shape):
+    def __init__(self, s: float):
+        super().__init__("square")
+        self.s = s
+
+    def area(self) -> float:
+        return self.s * self.s
+
+class Inventory:
+    def __init__(self):
+        self.items: list[box[Shape]] = []
+
+    def add(self, s: box[Shape]):
+        self.items.append(move(s))
+
+class Slot:
+    def __init__(self, n: int):
+        self.n = n
+        self.held: box[Shape] = None
+
+class Pane(Slot):
+    def __init__(self):
+        super().__init__(2)
+
+def total(shapes: &list[box[Shape]]) -> float:
+    t = 0.0
+    for s in shapes:
+        t += s.area()
+    return t
+
+def main() -> int:
+    shapes: list[box[Shape]] = [box[Square](2.0), box[Shape]("dot"), box[Square](1.0)]
+    print("total", total(shapes))
+    shapes.sort(key=lambda s: s.area())
+    print("sorted", [s.area() for s in shapes])
+    print("largest", max(shapes, key=lambda s: s.area()).area())
+    last = shapes.pop()
+    print("popped", last.name, len(shapes))
+    named = {"a": box[Shape]("x"), "b": box[Shape]("y")}
+    print("dict", named["b"].name, len(named))
+    taken = named.pop("a")
+    print("taken", taken.name, len(named))
+    inv = Inventory()
+    inv.add(box[Square](3.0))
+    inv.add(move(last))
+    print("inventory", len(inv.items), last is None)
+    inv2 = move(inv)
+    print("moved inventory", len(inv2.items))
+    panes: list[Pane] = []
+    panes.append(Pane())
+    panes.append(Pane())
+    panes[0].held = box[Shape]("in pane")
+    print("panes", panes[0].held.name, panes[1].held is None)
+    return 0

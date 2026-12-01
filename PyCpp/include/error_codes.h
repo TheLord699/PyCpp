@@ -118,6 +118,41 @@ inline const CodeInfo* codeTable(size_t& count) {
          "returns void); declare those explicitly: `x: list[int] = []`."},
         {"E0115", "not-callable", "something that is not a function is called",
          "Only functions, methods, classes (constructors) and lambdas can be called."},
+        {"E0116", "use-after-move", "a variable is used after its value was moved away",
+         "move(x) hands x's value over (to another variable, a function or a container). After\n"
+         "that x holds nothing useful: give it a new value before using it again."},
+        {"E0117", "not-copyable", "a value that has a single owner is copied",
+         "A box[T], or a class or struct with __del__, has exactly one owner, so it cannot be\n"
+         "copied (the copy would free or clean up the same thing twice). Hand it over with\n"
+         "move(x), lend it as a reference (&T) or pointer (*T), or use shared[T]."},
+        {"E0118", "use-after-free", "a pointer is used after mem.free",
+         "After mem.free(p) the object is gone and p points at freed memory. Use p only before\n"
+         "freeing it, or give it a new value first. box[T] frees itself and cannot be misused this way."},
+        {"E0119", "double-free", "the same pointer is freed twice",
+         "mem.free(p) on a pointer that was already freed corrupts memory. Free each object\n"
+         "exactly once; box[T] does this automatically."},
+        {"E0120", "dangling-pointer", "a pointer or reference outlives what it points to",
+         "A pointer to a local variable (or the object owned by a local box) is returned or\n"
+         "stored where it outlives the function. When the function returns, the variable is\n"
+         "gone and the pointer dangles. Return the value itself, or a box[T] / shared[T]."},
+        {"E0121", "changed-while-iterating", "a collection is resized while a loop goes through it",
+         "Adding or removing elements of a list, dict or set inside `for x in it:` invalidates\n"
+         "the loop (in C++ this is undefined behaviour, usually a crash). Loop over a copy\n"
+         "(for x in list(xs):) or collect the changes and apply them after the loop."},
+        {"E0122", "aliased-references", "one variable is passed to two & parameters of the same call",
+         "Reported with --borrow-check. Two references to the same object let a function change\n"
+         "it through one while reading it through the other. Pass a copy for one of them."},
+        {"E0123", "borrow-escapes", "a borrowed pointer is stored where it may outlive its owner",
+         "Reported with --borrow-check. A *T parameter, or &x, is borrowed: the caller owns the\n"
+         "object and may free it. Storing it in a field, a container or a global can leave it\n"
+         "dangling. Store a shared[T] (or weak[T]) instead, or take ownership with box[T]."},
+        {"E0124", "smart-pointer-misuse", "a smart pointer is used in a way that bypasses its ownership",
+         "box[T] and shared[T] free their object themselves: do not mem.free them (assign None\n"
+         "to free early). A weak[T] may outlive its object: call .lock() and check for None\n"
+         "before using it."},
+        {"E0125", "memory-leak", "memory from mem.alloc is never freed (with --borrow-check)",
+         "With --borrow-check a leak is an error rather than warning W0011. Free the pointer\n"
+         "with mem.free, add `defer mem.free(p)` right after allocating, or use box[T]."},
 
         // ---- modules and the build (E02xx) ----
         {"E0201", "module-not-found", "an imported module cannot be found",
@@ -170,6 +205,10 @@ inline const CodeInfo* codeTable(size_t& count) {
          "List indices must be integers."},
         {"W0010", "extension", "the input file does not end in .pycpp",
          "PyCPP source files are named <name>.pycpp."},
+        {"W0011", "memory-leak", "memory from mem.alloc may never be freed",
+         "A pointer from mem.alloc is never freed, returned or handed over in this function.\n"
+         "Free it with mem.free(p), write `defer mem.free(p)` right after allocating, or use\n"
+         "box[T], which frees itself."},
     };
     count = sizeof(table) / sizeof(table[0]);
     return table;

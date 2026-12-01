@@ -1,0 +1,16 @@
+# expect-stdout: [1, 2] 7 30
+# expect-stdout: log: a b
+log: list[str] = []
+
+def walk(steps: int) -> int:
+    return steps * 10
+
+def main() -> int:
+    sum = [1, 2]
+    max = 7
+    move = walk(3)
+    print(sum, max, move)
+    log.append("a")
+    log.append("b")
+    print("log:", " ".join(log))
+    return 0

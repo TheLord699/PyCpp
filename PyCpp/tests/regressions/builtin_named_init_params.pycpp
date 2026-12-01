@@ -1,0 +1,12 @@
+# expect-stdout: 3 9 t
+# self.id = id: the member takes the parameter's type, not the built-in id()/max()/type()
+class T:
+    def __init__(self, id: int, max: int, type: str):
+        self.id = id
+        self.max = max
+        self.type = type
+
+def main() -> int:
+    t = T(3, 9, "t")
+    print(t.id, t.max, t.type)
+    return 0

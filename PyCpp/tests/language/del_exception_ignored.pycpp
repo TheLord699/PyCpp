@@ -1,0 +1,13 @@
+# expect-stderr: Exception ignored in: Noisy.__del__
+# expect-stderr: ValueError: boom
+# expect-stdout: after
+# As in Python, an exception escaping __del__ is reported and ignored
+class Noisy:
+    def __del__(self):
+        raise ValueError("boom")
+
+def main() -> int:
+    if True:
+        n = Noisy()
+    print("after")
+    return 0

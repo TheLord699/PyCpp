@@ -1,0 +1,15 @@
+# args: --borrow-check
+# expect-exit: 1
+# expect-stderr: error[E0122]: 'a' is passed to 'src' while 'a' is also passed to 'dst'
+class V:
+    def __init__(self, x: int):
+        self.x = x
+
+def add_into(dst: &V, src: const &V):
+    dst.x += src.x
+
+def main() -> int:
+    a = V(1)
+    add_into(a, a)
+    print(a.x)
+    return 0

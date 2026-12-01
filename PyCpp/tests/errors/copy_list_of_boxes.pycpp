@@ -1,0 +1,8 @@
+# expect-exit: 1
+# expect-stderr: error[E0117]: sorted() would copy every element
+# expect-stderr: xs.sort(key=...)
+def main() -> int:
+    xs: list[box[int]] = [box[int](2), box[int](1)]
+    ys = sorted(xs)
+    print(len(ys))
+    return 0

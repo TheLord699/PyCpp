@@ -1,0 +1,13 @@
+# expect-stderr: warning[W0011]: the memory allocated for 'p' is never freed
+# expect-no-stderr: allocated for 'q'
+# expect-stdout: 4 5
+class Node:
+    def __init__(self, v: int):
+        self.v = v
+
+def main() -> int:
+    p = mem.alloc[Node](4)
+    q = mem.alloc[Node](5)
+    defer mem.free(q)
+    print(p.v, q.v)
+    return 0

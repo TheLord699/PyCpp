@@ -19,6 +19,21 @@ PyCppParser::PyCppParser(const std::vector<Token>& tokens)
             generic_names.insert(this->tokens[i + 1].value);
         }
     }
+    // box[T](...), shared[T](...), weak[T](...) build smart pointers, unless this file uses the
+    // name for something of its own (box = ..., box: ..., for box in, def box, import ... as box):
+    // then box[i] stays an ordinary subscript.
+    for (const char* smart : { "box", "shared", "weak" }) {
+        bool bound = false;
+        for (size_t i = 0; i < this->tokens.size() && !bound; ++i) {
+            if (this->tokens[i].type != TokenType::IDENTIFIER || this->tokens[i].value != smart) continue;
+            const TokenType next = i + 1 < this->tokens.size() ? this->tokens[i + 1].type : TokenType::END_OF_FILE;
+            const TokenType prev = i > 0 ? this->tokens[i - 1].type : TokenType::END_OF_FILE;
+            bound = next == TokenType::EQUAL || next == TokenType::COLON || next == TokenType::WALRUS ||
+                    prev == TokenType::FOR || prev == TokenType::DEF || prev == TokenType::CLASS ||
+                    prev == TokenType::AS || prev == TokenType::IMPORT;
+        }
+        if (!bound) generic_names.insert(smart);
+    }
 }
 
 // [T, U] after a function or class name
@@ -1262,6 +1277,9 @@ std::unique_ptr<StructDef> PyCppParser::parseStructDef() {
             if (method->name == "__init__")
                 throw std::runtime_error("a struct cannot have __init__: its fields are filled in order, "
                                          "V(1.0, 2.0); use a class for a custom constructor");
+            if (method->name == "__del__")
+                throw std::runtime_error("a struct cannot have __del__: a struct is plain data that is copied freely; "
+                                         "use a class for cleanup code");
             struct_def->methods.push_back(std::move(method));
         }
         else if (check(TokenType::PASS)) {

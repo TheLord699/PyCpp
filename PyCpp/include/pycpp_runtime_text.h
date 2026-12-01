@@ -313,6 +313,76 @@ public:
 template<class K, class V>
 struct is_map_t<dict<K, V>> : std::true_type {};
 
+// ---- ownership: box[T] (std::unique_ptr), shared[T] (std::shared_ptr), weak[T], __del__ ----
+template<class T> struct is_owning_ptr : std::false_type {};
+template<class T, class D> struct is_owning_ptr<std::unique_ptr<T, D>> : std::true_type {};
+template<class T> struct is_owning_ptr<std::shared_ptr<T>> : std::true_type {};
+template<class T> inline constexpr bool is_owning_ptr_v = is_owning_ptr<std::remove_cvref_t<T>>::value;
+template<class T> struct is_weak_ptr : std::false_type {};
+template<class T> struct is_weak_ptr<std::weak_ptr<T>> : std::true_type {};
+template<class T> inline constexpr bool is_weak_ptr_v = is_weak_ptr<std::remove_cvref_t<T>>::value;
+
+// A box/shared lent to a *T parameter or variable: the owner keeps the object
+template<class T, class D> T* borrow(const std::unique_ptr<T, D>& p) noexcept { return p.get(); }
+template<class T> T* borrow(const std::shared_ptr<T>& p) noexcept { return p.get(); }
+
+// ... lent to a &T parameter: the object itself (an empty box has no object to lend)
+template<class P> auto& deref(const P& p) {
+    if (!p) throw RuntimeError("cannot pass None where an object is expected (the box or shared is empty)");
+    return *p;
+}
+
+// [a, b] / {k: v} of move-only values: an initializer list would copy them, so move them in
+template<class T, class... A> std::vector<T> move_list(A&&... items) {
+    std::vector<T> out;
+    out.reserve(sizeof...(items));
+    (out.emplace_back(std::forward<A>(items)), ...);
+    return out;
+}
+template<class K, class V, class... P> dict<K, V> move_dict(P&&... items) {
+    dict<K, V> out;
+    (out.insert_or_assign(K(std::forward<P>(items).first), V(std::forward<P>(items).second)), ...);
+    return out;
+}
+
+// The object a lambda parameter refers to, for `.member`: lambda parameters have no declared
+// type, so `lambda e: e.hp` must work for a value, a *T and a box[T] alike. PyCPP methods are not
+// const, so a const view (as sort hands to its key) is made usable, as for the operator methods.
+template<class T> decltype(auto) member_of(T&& v) {
+    using P = std::remove_cvref_t<T>;
+    if constexpr (std::is_pointer_v<P> || is_owning_ptr_v<P>) return (*v);
+    else return const_cast<P&>(static_cast<const P&>(v));
+}
+// An element a sort/min/max comparator sees as const, given to the key function as it is
+template<class T> T& unconst(const T& v) noexcept { return const_cast<T&>(v); }
+
+// Marks the object whose __del__ is still owed. Moving the object moves the duty with it, so
+// each object is cleaned up exactly once (the moved-from shell is not).
+struct alive_flag {
+    bool on = true;
+    alive_flag() noexcept = default;
+    alive_flag(alive_flag&& other) noexcept : on(other.on) { other.on = false; }
+    alive_flag& operator=(alive_flag&& other) noexcept { on = other.on; other.on = false; return *this; }
+    alive_flag(const alive_flag&) = delete;
+    alive_flag& operator=(const alive_flag&) = delete;
+    bool take() noexcept { const bool was = on; on = false; return was; }
+};
+
+// Runs __del__ from a destructor. As in Python, an exception escaping __del__ is reported and
+// ignored (a C++ destructor must not throw).
+template<class F> void run_del(const char* cls, F&& cleanup) noexcept {
+    try { cleanup(); }
+    catch (const Exception& e) {   // raise ValueError("...") in __del__
+        std::cerr << "Exception ignored in: " << cls << ".__del__\n" << e.name() << ": " << e.what() << "\n";
+    }
+    catch (const std::exception& e) {
+        std::cerr << "Exception ignored in: " << cls << ".__del__\n" << e.what() << "\n";
+    }
+    catch (...) {
+        std::cerr << "Exception ignored in: " << cls << ".__del__\n";
+    }
+}
+
 template<class T> inline constexpr bool is_vector_v = is_vector_t<plain_t<T>>::value;
 template<class T> inline constexpr bool is_map_v = is_map_t<plain_t<T>>::value;
 template<class T> inline constexpr bool is_set_v = is_set_t<plain_t<T>>::value;
@@ -571,6 +641,12 @@ void append_str(std::string& out, const T& value) {
             out += std::to_string(value);
     } else if constexpr (std::is_floating_point_v<T>) {
         out += float_to_str(value);
+    } else if constexpr (is_owning_ptr_v<T>) {
+        if (!value) out += "None";               // print(box): the object it owns, as Python shows it
+        else append_str(out, *value);
+    } else if constexpr (is_weak_ptr_v<T>) {
+        if (value.expired()) out += "<weakref; dead>";
+        else out += "<weakref to '" + demangle_type(typeid(*value.lock()).name()) + "'>";
     } else if constexpr (is_tuple_v<T>) {
         out.push_back('(');
         std::apply([&](const auto&... item) {
@@ -1532,7 +1608,7 @@ decltype(auto) py_zfill(T&& obj, A&&... args) {
 // list methods
 template<class T, class... A>
 decltype(auto) py_append(T&& obj, A&&... args) {
-    if constexpr (is_vector_v<T> && sizeof...(A) == 1) obj.push_back((args, ...));
+    if constexpr (is_vector_v<T> && sizeof...(A) == 1) obj.push_back(std::forward<A>(args)...);   // moves move(x) in
     PYCPP_OR_MEMBER(append)
 }
 template<class T, class... A>
@@ -1556,12 +1632,12 @@ decltype(auto) py_extend(T&& obj, A&&... args) {
 template<class T, class... A>
 decltype(auto) py_insert(T&& obj, A&&... args) {
     if constexpr (is_vector_v<T> && sizeof...(A) == 2) {
-        auto p = std::forward_as_tuple(args...);
+        auto p = std::forward_as_tuple(std::forward<A>(args)...);
         long long i = static_cast<long long>(std::get<0>(p));
         const long long n = static_cast<long long>(obj.size());
         if (i < 0) i = std::max(0LL, i + n);
         if (i > n) i = n;
-        obj.insert(obj.begin() + i, std::get<1>(p));
+        obj.insert(obj.begin() + i, std::get<1>(std::move(p)));
     }
     PYCPP_OR_MEMBER(insert)
 }
@@ -1580,11 +1656,11 @@ decltype(auto) py_pop(T&& obj, A&&... args) {
         obj.erase(obj.begin() + i);
         return value;
     } else if constexpr (is_map_v<T> && (sizeof...(A) == 1 || sizeof...(A) == 2)) {
-        auto p = std::forward_as_tuple(args...);
+        auto p = std::forward_as_tuple(std::forward<A>(args)...);
         auto it = obj.find(std::get<0>(p));
         if (it == obj.end()) {
             if constexpr (sizeof...(A) == 2)
-                return typename plain_t<T>::mapped_type(std::get<1>(p));
+                return typename plain_t<T>::mapped_type(std::get<1>(std::move(p)));
             else
                 fail("KeyError", to_repr(std::get<0>(p)));
         }
@@ -1684,8 +1760,8 @@ decltype(auto) py_update(T&& obj, A&&... args) {
 template<class T, class... A>
 decltype(auto) py_setdefault(T&& obj, A&&... args) {
     if constexpr (is_map_v<T> && sizeof...(A) == 2) {
-        auto p = std::forward_as_tuple(args...);
-        return obj.try_emplace(std::get<0>(p), std::get<1>(p)).first->second;
+        auto p = std::forward_as_tuple(std::forward<A>(args)...);
+        return obj.try_emplace(std::get<0>(p), std::get<1>(std::move(p))).first->second;
     }
     PYCPP_OR_MEMBER(setdefault)
 }
@@ -1693,7 +1769,7 @@ decltype(auto) py_setdefault(T&& obj, A&&... args) {
 // set methods
 template<class T, class... A>
 decltype(auto) py_add(T&& obj, A&&... args) {
-    if constexpr (is_set_v<T> && sizeof...(A) == 1) obj.insert((args, ...));
+    if constexpr (is_set_v<T> && sizeof...(A) == 1) obj.insert(std::forward<A>(args)...);
     PYCPP_OR_MEMBER(add)
 }
 template<class T, class... A>
@@ -2003,7 +2079,7 @@ template<class V, class K>
 void sort_by(V& values, K&& key, bool reverse) {
     std::stable_sort(values.begin(), values.end(),
         [&](const auto& a, const auto& b) {
-            return reverse ? key(b) < key(a) : key(a) < key(b);
+            return reverse ? key(unconst(b)) < key(unconst(a)) : key(unconst(a)) < key(unconst(b));
         });
 }
 

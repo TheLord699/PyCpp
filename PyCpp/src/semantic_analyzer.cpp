@@ -8,11 +8,15 @@
 #include <iostream>
 #include <stdexcept>
 
+static bool startsWith(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
+static bool startsWith(const std::string& s, const std::string& prefix) { return s.rfind(prefix, 0) == 0; }
+
 // C++ type names -> the names the user wrote (std::vector<std::string> -> list[str])
 static std::string friendlyType(const std::string& t) {
     struct Rep { const char* from; const char* to; bool opens; };
     static const Rep reps[] = {
         {"std::vector<", "list[", true}, {"std::map<", "dict[", true}, {"std::tuple<", "tuple[", true},
+        {"std::unique_ptr<", "box[", true}, {"std::shared_ptr<", "shared[", true}, {"std::weak_ptr<", "weak[", true},
         {"std::string", "str", false},
         {"int8_t", "i8", false}, {"int16_t", "i16", false},
         {"int32_t", "i32", false}, {"int64_t", "i64", false},
@@ -115,6 +119,8 @@ SemanticAnalyzer::SemanticAnalyzer()
     for (const char* name : { "list", "dict", "set", "tuple", "any", "all", "repr" }) {   // [fix.py]
         addSymbol(name, "function");
     }
+    // ownership: box[T](...), shared[T](...), weak, move(x)
+    for (const char* name : { "box", "shared", "weak", "move" }) addSymbol(name, "function");
     // Everything declared so far is a built-in; a user function of the same name shadows it
     for (auto& kv : scopes.front()) kv.second.builtin = true;
 }
@@ -148,7 +154,8 @@ void SemanticAnalyzer::exitScope() {
         // [fix2] variables that were declared but never mentioned again
         std::vector<const Symbol*> unused;
         for (const auto& kv : scopes.back())
-            if (kv.second.is_var && !kv.second.used && !kv.first.empty() && kv.first[0] != '_')
+            if (kv.second.is_var && !kv.second.used && !kv.first.empty() && kv.first[0] != '_' &&
+                !runsCleanup(kv.second.type))   // a guard object (it has __del__) is used by its cleanup
                 unused.push_back(&kv.second);
         std::sort(unused.begin(), unused.end(), [](const Symbol* a, const Symbol* b) { return a->line < b->line; });
         for (const auto& kv : scopes.back())
@@ -164,9 +171,9 @@ void SemanticAnalyzer::exitScope() {
 void SemanticAnalyzer::addSymbol(const std::string& name, const std::string& type, bool initialized, int line, int column) {
     if (symbolExistsInCurrentScope(name)) {
         const Symbol& existing = scopes.back()[name];
-        // def log(...) / def read(...): a user function shadows a built-in function, as in
-        // Python, so the built-in entry is simply replaced below
-        const bool shadows_builtin = existing.builtin && existing.type == "function" && type == "function";
+        // def log(...) / def read(...) / log: list[str] = []: a user definition shadows a built-in,
+        // as in Python, so the built-in entry is simply replaced below
+        const bool shadows_builtin = existing.builtin;
         if (!shadows_builtin) {
             error("E0103", "the name '" + name + "' is defined more than once in this scope", line, column,
                   "rename one of them, or remove the duplicate definition", static_cast<int>(name.size()));
@@ -226,6 +233,12 @@ bool SemanticAnalyzer::isValidType(const std::string& type) {
     // Check pointer types ("T*" as produced by typeToString)
     if (!type.empty() && type.back() == '*') {
         return isValidType(type.substr(0, type.size() - 1));
+    }
+
+    // box[T] / shared[T] / weak[T]
+    for (const char* prefix : { "std::unique_ptr<", "std::shared_ptr<", "std::weak_ptr<" }) {
+        const std::string p = prefix;
+        if (startsWith(type, p) && type.back() == '>') return isValidType(type.substr(p.size(), type.size() - p.size() - 1));
     }
 
     if (isBuiltinException(type)) {
@@ -348,6 +361,24 @@ bool SemanticAnalyzer::typesAreCompatible(const std::string& type1, const std::s
         }
     }
 
+    // smart pointers: None is an empty one; box/shared of a subclass converts to the base;
+    // a weak[T] is made from a shared[T]
+    {
+        auto wrapped = [&](const std::string& t, const char* prefix) -> std::string {
+            const std::string p = prefix;
+            return startsWith(t, p) && t.back() == '>' ? t.substr(p.size(), t.size() - p.size() - 1) : "";
+        };
+        for (const char* prefix : { "std::unique_ptr<", "std::shared_ptr<", "std::weak_ptr<" }) {
+            const std::string a = wrapped(type1, prefix);
+            if (a.empty()) continue;
+            if (type2 == "None") return true;
+            std::string b = wrapped(type2, prefix);
+            if (b.empty() && std::string(prefix) == "std::weak_ptr<") b = wrapped(type2, "std::shared_ptr<");
+            if (b.empty() && std::string(prefix) == "std::shared_ptr<") b = wrapped(type2, "std::unique_ptr<");
+            if (!b.empty()) return a == b || isSubclassOf(b, a) || typesAreCompatible(a, b);
+        }
+    }
+
     // None converts to any pointer type
     if ((type1 == "None" && !type2.empty() && type2.back() == '*') ||
         (type2 == "None" && !type1.empty() && type1.back() == '*')) return true;
@@ -376,6 +407,13 @@ std::string SemanticAnalyzer::typeToString(Type* type) {
         }
         else if (basic_type->name == "std::string") {
             return "std::string";
+        }
+        // box[T] / shared[T] / weak[T]: smart pointers (who owns the object is in the type)
+        if ((basic_type->name == "box" || basic_type->name == "shared" || basic_type->name == "weak") &&
+            basic_type->type_args.size() == 1) {
+            const char* wrapper = basic_type->name == "box" ? "std::unique_ptr<"
+                                : basic_type->name == "shared" ? "std::shared_ptr<" : "std::weak_ptr<";
+            return wrapper + typeToString(basic_type->type_args[0].get()) + ">";
         }
         if (basic_type->name == "std::tuple" && !basic_type->type_args.empty()) {
             std::string out = "std::tuple<";
@@ -412,7 +450,6 @@ static bool isIntegerType(const std::string& t) {
     return ints.count(t) > 0;
 }
 static bool isFloatType(const std::string& t) { return t == "float" || t == "double"; }
-static bool startsWith(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 
 // "std::map<K,V>" -> {K, V} (split at the top-level comma)
 static std::pair<std::string, std::string> mapTypes(const std::string& t) {
@@ -466,8 +503,7 @@ std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
         }
         if (const std::string en = enumNamed(member_access->object.get()); !en.empty())
             return en;                                                      // Direction.UP is a Direction
-        std::string object_type = getExpressionType(member_access->object.get());
-        if (!object_type.empty() && object_type.back() == '*') object_type.pop_back();   // p.x through a pointer
+        const std::string object_type = objectTypeForMember(getExpressionType(member_access->object.get()));   // p.x, box.x
         if (const Symbol* attr = findAttribute(object_type, member_access->member)) return attr->type;
         return "auto";
     }
@@ -598,8 +634,13 @@ std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
             if (base && base->name == "mem" && mem->member == "alloc" && !call->type_args.empty())
                 return typeToString(call->type_args[0].get()) + "*"; // mem.alloc[T]() -> T*
 
-            std::string object_type = getExpressionType(mem->object.get());
-            if (!object_type.empty() && object_type.back() == '*') object_type.pop_back();
+            const std::string raw_object_type = getExpressionType(mem->object.get());
+            if (startsWith(raw_object_type, "std::weak_ptr<") && raw_object_type.back() == '>') {   // w.lock(), w.expired()
+                if (mem->member == "lock") return "std::shared_ptr<" + raw_object_type.substr(14);
+                if (mem->member == "expired") return "bool";
+                return "auto";
+            }
+            const std::string object_type = objectTypeForMember(raw_object_type);
             if (const FunctionSymbol* m = findMethod(object_type, mem->member)) return m->return_type;
 
             pycpp::Receiver r;
@@ -633,6 +674,11 @@ std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
                 Symbol* bound = findSymbol(n);
                 if (!bound || bound->type == "function") return user_fn->second.return_type;
             }
+            if ((n == "box" || n == "shared") && call->type_args.size() == 1 && isBuiltinNamed(n))   // box[T](...)
+                return std::string(n == "box" ? "std::unique_ptr<" : "std::shared_ptr<") +
+                       typeToString(call->type_args[0].get()) + ">";
+            if (n == "move" && call->arguments.size() == 1 && isBuiltinNamed(n))           // move(x): x's type
+                return getExpressionType(call->arguments[0].get());
             if (n == "print") return "void";
             if (n == "any" || n == "all") return "bool";   // [fix.py]
             if (n == "repr") return "std::string";
@@ -766,6 +812,13 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                 return;
             }
         }
+        if (const std::string held = getExpressionType(member_access->object.get());
+            startsWith(held, "std::weak_ptr<") && member_access->member != "lock" && member_access->member != "expired") {
+            analyzeExpression(member_access->object.get());
+            errorAt("E0124", "a " + friendlyType(held) + " does not keep its object alive, so '." +
+                    member_access->member + "' cannot be used on it directly", member_access,
+                    "get the object first: `s = w.lock()`, then `if s is not None:` and use s." + member_access->member);
+        }
 
         if (auto super_call = dynamic_cast<CallExpr*>(member_access->object.get()); super_call && isSuperCall(super_call)) {
             checkSuper(super_call);
@@ -886,16 +939,31 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
     else if (auto tuple_lit = dynamic_cast<TupleLiteral*>(expr)) {
         trackBuiltinUsage("tuple");
         for (auto& element : tuple_lit->elements) analyzeExpression(element.get());
+        for (auto& element : tuple_lit->elements) checkNotCopied(element.get(), "", "into a tuple");
     }
     else if (auto list_lit = dynamic_cast<ListLiteral*>(expr)) {
         trackBuiltinUsage("vector");
         for (auto& element : list_lit->elements) analyzeExpression(element.get());
+        for (auto& element : list_lit->elements) checkNotCopied(element.get(), "", "into a list");
+        if (!list_lit->elements.empty() && list_lit->element_type.empty()) {   // [box[Orc](), ...]: built by moving
+            const std::string elem = getExpressionType(list_lit->elements[0].get());
+            if (isMoveOnly(elem)) list_lit->element_type = elem;
+        }
     }
     else if (auto dict_lit = dynamic_cast<DictLiteral*>(expr)) {
         trackBuiltinUsage("map");
         for (auto& item : dict_lit->items) {
             analyzeExpression(item.first.get());
             analyzeExpression(item.second.get());
+            checkNotCopied(item.second.get(), "", "into a dict");
+        }
+        if (!dict_lit->items.empty() && dict_lit->value_type.empty()) {   // {"a": box[T](), ...}: built by moving
+            const std::string v = getExpressionType(dict_lit->items[0].second.get());
+            if (isMoveOnly(v)) {
+                std::string k = getExpressionType(dict_lit->items[0].first.get());
+                dict_lit->key_type = k == "str" ? "std::string" : k;
+                dict_lit->value_type = v;
+            }
         }
     }
     else if (auto bin_op = dynamic_cast<BinaryOp*>(expr)) {
@@ -919,6 +987,12 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                 bin_op->seq_op = "repeat_assign";                      // s *= 3
                 bin_op->seq_type = left_list ? left_type : "std::string";
             }
+            if ((bin_op->seq_op == "concat" || bin_op->seq_op == "repeat" || bin_op->seq_op == "rrepeat" ||
+                 bin_op->seq_op == "extend" || bin_op->seq_op == "repeat_assign") &&
+                startsWith(bin_op->seq_type, "std::vector<"))   // xs + ys, xs * 3, xs += ys copy the elements
+                if (const std::string why = whyMoveOnly(elementTypeOf(bin_op->seq_type)); !why.empty())
+                    errorAt("E0117", "'" + bin_op->op + "' copies the elements of a list, and " + why, bin_op,
+                            "move the elements over one by one: for x in ys: xs.append(move(x))");
             if (!typesAreCompatible(left_type, right_type) && bin_op->seq_op.empty() &&
                 operatorResultType(bin_op->op, left_type, right_type).empty() &&
                 !(bin_op->op == "+=" && left_list)) {
@@ -942,10 +1016,12 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                         "build a new string instead, e.g. s = s[:i] + \"x\" + s[i + 1:]");
             }
             const std::string left_type = getExpressionType(bin_op->left.get());
+            borrowIfSmart(bin_op->right, left_type);   // p = some_box, for p: *T
             const std::string right_type = getExpressionType(bin_op->right.get());
             if (right_type == "void") {
                 errorAt("E0104", "this value has no type: the function returns nothing", bin_op->right.get());
             }
+            checkNotCopied(bin_op->right.get(), left_type, "by assigning it");
             if (!typesAreCompatible(left_type, right_type)) {
                 errorAt("E0104", "mismatched types: expected " + friendlyType(left_type) + ", found " + friendlyType(right_type),
                         bin_op, "convert explicitly, e.g. int(x), float(x) or str(x)");
@@ -985,6 +1061,12 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                 bin_op->seq_op = "rrepeat";                             // 3 * [0], 3 * "ab"
                 bin_op->seq_type = right_list ? (usable(right_type) ? right_type : "") : "std::string";
             }
+            if ((bin_op->seq_op == "concat" || bin_op->seq_op == "repeat" || bin_op->seq_op == "rrepeat" ||
+                 bin_op->seq_op == "extend" || bin_op->seq_op == "repeat_assign") &&
+                startsWith(bin_op->seq_type, "std::vector<"))   // xs + ys, xs * 3, xs += ys copy the elements
+                if (const std::string why = whyMoveOnly(elementTypeOf(bin_op->seq_type)); !why.empty())
+                    errorAt("E0117", "'" + bin_op->op + "' copies the elements of a list, and " + why, bin_op,
+                            "move the elements over one by one: for x in ys: xs.append(move(x))");
             if (!typesAreCompatible(left_type, right_type) && bin_op->seq_op.empty() &&
                 operatorResultType(bin_op->op, left_type, right_type).empty() &&
                 bin_op->op != "in" && bin_op->op != "not in" && bin_op->op != "is" && bin_op->op != "is not") {
@@ -1142,13 +1224,30 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
         }   // keyword arguments are matched by the C++ compiler
 
         if (auto member = dynamic_cast<MemberAccess*>(call->callee.get())) {
+            auto mem_id = dynamic_cast<Identifier*>(member->object.get());
+            if (mem_id && mem_id->name == "mem" && !findSymbol("mem") && member->member == "free" &&
+                call->arguments.size() == 1) {
+                const std::string freed = getExpressionType(call->arguments[0].get());
+                if (startsWith(freed, "std::unique_ptr<") || startsWith(freed, "std::shared_ptr<") ||
+                    startsWith(freed, "std::weak_ptr<"))
+                    errorAt("E0124", "mem.free cannot free a " + friendlyType(freed) +
+                            ": it frees its object itself", call->arguments[0].get(),
+                            "assign None to it to free the object now");
+            }
             checkMethodCall(call, member);
+        }
+        else if (auto callee = dynamic_cast<Identifier*>(call->callee.get());
+                 callee && classes.count(callee->name) && classes[callee->name].is_struct &&
+                 (!findSymbol(callee->name) || findSymbol(callee->name)->type == "class" ||
+                  findSymbol(callee->name)->type == "imported_symbol")) {
+            for (auto& arg : call->arguments) checkNotCopied(arg.get(), "", "into '" + callee->name + "'");   // V(b)
         }
         else if (auto callee = dynamic_cast<Identifier*>(call->callee.get())) {
             // [fix2] arity and argument types of calls to user-defined functions
             auto fn = functions.find(callee->name);
             Symbol* bound = findSymbol(callee->name);
             if (fn != functions.end() && (!bound || bound->type == "function") && !fn->second.generic) {
+                checkAliasing(call, fn->second, nullptr);
                 checkCallArguments(call, "function '" + callee->name + "'", fn->second,
                                    static_cast<int>(callee->name.size()));
             }
@@ -1167,6 +1266,32 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                           " supplied", callee->line, callee->column,
                           "add `def __init__(self, ...):` to the class", static_cast<int>(callee->name.size()));
                 }
+            }
+            else if ((callee->name == "box" || callee->name == "shared") && isBuiltinNamed(callee->name)) {
+                // box[Enemy]("orc", 10): the arguments go to Enemy's __init__
+                if (call->type_args.size() != 1) {
+                    errorAt("E0106", callee->name + " needs the type it holds: " + callee->name + "[T](arguments)",
+                            callee, "for example " + callee->name + "[Enemy](\"orc\", 10)");
+                }
+                else if (const std::string held = typeToString(call->type_args[0].get()); classes.count(held)) {
+                    if (const FunctionSymbol* init = findMethod(held, "__init__"))
+                        checkCallArguments(call, "'" + held + "' (its __init__)", *init,
+                                           static_cast<int>(callee->name.size()));
+                }
+            }
+            else if ((callee->name == "list" || callee->name == "sorted" || callee->name == "reversed" ||
+                      callee->name == "set" || callee->name == "tuple" || callee->name == "dict") &&
+                     isBuiltinNamed(callee->name) && call->arguments.size() == 1) {
+                // list(xs), sorted(xs), ... build a new container holding copies of the elements
+                const std::string source = getExpressionType(call->arguments[0].get());
+                const std::string held = startsWith(source, "std::map<") ? mapTypes(source).second : elementTypeOf(source);
+                if (const std::string why = whyMoveOnly(held); !why.empty())
+                    errorAt("E0117", callee->name + "() would copy every element, and " + why, call->arguments[0].get(),
+                            callee->name == "sorted" ? "sort the list in place with xs.sort(key=...)"
+                                                     : "loop over the original (for x in xs:) or move the elements one by one");
+            }
+            else if (callee->name == "move" && isBuiltinNamed("move") && call->arguments.size() != 1) {
+                errorAt("E0106", "move() takes one value: move(x)", callee);
             }
             else if (callee->name == "range") {
                 for (auto& arg : call->arguments) checkIntegerTarget(arg.get(), "int", "passed to range()");
@@ -1268,6 +1393,7 @@ void SemanticAnalyzer::analyzeProgram(Program* program) {
 
             for (const auto& param : func->parameters) {
                 func_sym.parameters.emplace_back(param.name, typeToString(param.type.get()));
+                func_sym.passing += passingOf(param.type.get());
                 if (param.kwvariadic) func_sym.kwvariadic = true;   /* fix.py3:kw-reg-fn */
                 else if (param.variadic) func_sym.variadic = true;   /* fix.py2:va-reg-fn */
                 else if (!param.default_value) func_sym.required = func_sym.parameters.size();
@@ -1555,6 +1681,7 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl* var) {
         if (empty_call || t.find("auto>") != std::string::npos || t.find("auto,") != std::string::npos)
             errorAt("E0114", "cannot infer the type of '" + var->var_name + "' from an empty or untyped collection",
                     var->value.get(), how);
+        checkNotCopied(var->value.get(), t, "into '" + var->var_name + "'");
         var->type = typeFromString(t == "float" ? "float" : t);
         var->type->line = var->line;
         var->type->column = var->column;
@@ -1612,7 +1739,7 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl* var) {
             if (symbolExistsInCurrentScope(var->var_name)) {
                 // Check if it's the same declaration (line/column match)
                 Symbol* existing = findSymbol(var->var_name);
-                if (existing && existing->scope_level == current_scope) {
+                if (existing && existing->scope_level == current_scope && !existing->builtin) {
                     error("E0103", "the name '" + var->var_name + "' is defined more than once in this scope", var->line, var->column,
                         "rename one of them, or remove the duplicate declaration", static_cast<int>(var->var_name.size()));
                     return;
@@ -1625,6 +1752,10 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl* var) {
 
     if (var->value && !var->inferred) {
         analyzeExpression(var->value.get());
+        borrowIfSmart(var->value, type_name);   // p: *Enemy = some_box
+        checkNotCopied(var->value.get(), type_name, "into '" + var->var_name + "'");
+        if (auto list = dynamic_cast<ListLiteral*>(var->value.get()); list && isMoveOnly(elementTypeOf(type_name)))
+            list->element_type = elementTypeOf(type_name);   // xs: list[box[Enemy]] = [box[Orc](), ...]
         std::string expr_type = getExpressionType(var->value.get());
         if (auto lit = dynamic_cast<IntLiteral*>(var->value.get())) {   // 3000000000 into an int
             const long long lo = type_name == "int8_t" ? -128 : type_name == "int16_t" ? -32768 : -2147483648LL;
@@ -1660,6 +1791,12 @@ void SemanticAnalyzer::extractMembersFromConstructor(FunctionDef* constructor, C
     if (!constructor || !cls) return;
 
     pycpp::debugLog() << "Extracting members from constructor for class: " << cls->name << std::endl;
+
+    // self.x = x takes the type of the parameter x, so the parameters must be in scope here:
+    // otherwise `x` would resolve to a global or a built-in of the same name (id, max, type, ...)
+    enterScope();
+    for (const auto& param : constructor->parameters)
+        if (param.name != "self") addSymbol(param.name, typeToString(param.type.get()), true, constructor->line, constructor->column);
 
     // Look for member assignments in constructor body
     for (auto& stmt : constructor->body) {
@@ -1701,8 +1838,36 @@ void SemanticAnalyzer::extractMembersFromConstructor(FunctionDef* constructor, C
                                     }
                                 }
 
-                                // Add to class attributes if not already present
+                                // self.items = [] / self.target = None: nothing says what the member holds
+                                if (bin_op->op == "=") {
+                                    Expr* v = bin_op->right.get();
+                                    bool empty = dynamic_cast<NoneLiteral*>(v) != nullptr;
+                                    if (auto l = dynamic_cast<ListLiteral*>(v)) empty = l->elements.empty();
+                                    if (auto d = dynamic_cast<DictLiteral*>(v)) empty = d->items.empty();
+                                    if (auto c = dynamic_cast<CallExpr*>(v); c && !c->is_subscript && c->arguments.empty())
+                                        if (auto id = dynamic_cast<Identifier*>(c->callee.get()))
+                                            empty = (id->name == "list" || id->name == "dict" || id->name == "set") && isBuiltinNamed(id->name);
+                                    const bool already_typed = classes[cls->name].attributes.count(member_name) &&
+                                                               classes[cls->name].attributes[member_name].type.find("auto") == std::string::npos &&
+                                                               classes[cls->name].attributes[member_name].type != "None";
+                                    if (empty && !already_typed) {
+                                        const bool none = dynamic_cast<NoneLiteral*>(v) != nullptr;
+                                        errorAt("E0114", "cannot infer the type of the member '" + member_name + "' from " +
+                                                (none ? std::string("None") : std::string("an empty collection")), bin_op,
+                                                none ? "declare it: `self." + member_name + ": *T = None` (or box[T] / shared[T])"
+                                                     : "declare it: `self." + member_name + ": list[int] = []` (with the element type it holds)");
+                                    }
+                                }
+                                // the code generator declares the member with this type
+                                if (bin_op->op == "=" && member_type.find("auto") == std::string::npos &&
+                                    member_type != "void" && member_type != "None" && member_type != "function")
+                                    bin_op->member_type = typeFromString(member_type);
+
+                                // Add to class attributes if not already present (or still untyped)
                                 ClassSymbol& class_sym = classes[cls->name];
+                                if (auto known = class_sym.attributes.find(member_name);
+                                    known != class_sym.attributes.end() && known->second.type == "auto")
+                                    known->second.type = member_type;
                                 if (class_sym.attributes.find(member_name) == class_sym.attributes.end()) {
                                     class_sym.attributes[member_name] = {
                                         member_name,
@@ -1720,6 +1885,7 @@ void SemanticAnalyzer::extractMembersFromConstructor(FunctionDef* constructor, C
             }
         }
     }
+    exitScope();
 }
 
 void SemanticAnalyzer::analyzeFunction(FunctionDef* func) {
@@ -1738,6 +1904,8 @@ void SemanticAnalyzer::analyzeFunction(FunctionDef* func) {
         current_function = &functions[func->name];
     }
     current_function->has_return = false;
+    FunctionDef* const saved_def = current_def;
+    current_def = func;
 
     enterScope(); // Function scope
 
@@ -1829,8 +1997,11 @@ void SemanticAnalyzer::analyzeFunction(FunctionDef* func) {
         }
     }
 
+    checkLifetimes(func);   // moves, frees, dangling pointers (lifetime_checker.cpp)
+
     exitScope(); // Exit function scope
     current_function = nullptr;
+    current_def = saved_def;
 }
 
 void SemanticAnalyzer::analyzeClass(ClassDef* cls) {
@@ -1888,6 +2059,219 @@ void SemanticAnalyzer::analyzeStruct(StructDef* struc) {
     current_class = &classes[struc->name];
     for (auto& method : struc->methods) analyzeFunction(method.get());
     current_class = previous;
+}
+
+// How a parameter receives its argument: 'v' a copy (or a moved value), 'r' &T, 'c' const &T, 'p' *T
+char SemanticAnalyzer::passingOf(Type* type) {
+    if (!type) return 'v';
+    if (type->is_reference) return type->is_const ? 'c' : 'r';
+    if (dynamic_cast<PointerType*>(type)) return 'p';
+    return 'v';
+}
+
+// --borrow-check: the same object passed to two parameters that refer to it (&T, const &T, *T),
+// where at least one can change it. The function would see one object under two names.
+void SemanticAnalyzer::checkAliasing(CallExpr* call, const FunctionSymbol& fs, Expr* receiver) {
+    if (!borrowCheck()) return;
+    std::function<std::string(Expr*)> path = [&](Expr* e) -> std::string {
+        if (auto id = dynamic_cast<Identifier*>(e)) return id->name;
+        if (auto m = dynamic_cast<MemberAccess*>(e)) {
+            const std::string base = path(m->object.get());
+            return base.empty() ? "" : base + "." + m->member;
+        }
+        if (auto u = dynamic_cast<UnaryOp*>(e); u && u->op == "&") return path(u->operand.get());
+        if (auto c = dynamic_cast<CallExpr*>(e); c && !c->is_subscript && c->arguments.size() == 1)
+            if (auto id = dynamic_cast<Identifier*>(c->callee.get()); id && (id->name == "pycpp::borrow" || id->name == "pycpp::deref"))
+                return path(c->arguments[0].get());
+        return "";
+    };
+    auto overlaps = [](const std::string& a, const std::string& b) {
+        if (a.empty() || b.empty()) return false;
+        if (a == b) return true;
+        return (b.size() > a.size() && b.compare(0, a.size(), a) == 0 && b[a.size()] == '.') ||
+               (a.size() > b.size() && a.compare(0, b.size(), b) == 0 && a[b.size()] == '.');
+    };
+    struct Ref { std::string path; char passing; Expr* arg; std::string param; };
+    std::vector<Ref> refs;
+    if (receiver) {
+        const std::string self_path = path(receiver);
+        if (!self_path.empty() && self_path != "self") refs.push_back({ self_path, 'r', receiver, "self" });
+    }
+    for (size_t i = 0; i < call->arguments.size() && i < fs.parameters.size(); ++i) {
+        const char passing = i < fs.passing.size() ? fs.passing[i] : 'v';
+        if (passing == 'v') continue;
+        const std::string p = path(call->arguments[i].get());
+        if (!p.empty()) refs.push_back({ p, passing, call->arguments[i].get(), fs.parameters[i].first });
+    }
+    for (size_t i = 0; i < refs.size(); ++i)
+        for (size_t j = i + 1; j < refs.size(); ++j) {
+            if (refs[i].passing == 'c' && refs[j].passing == 'c') continue;   // two read-only views are fine
+            if (!overlaps(refs[i].path, refs[j].path)) continue;
+            errorAt("E0122", "'" + refs[j].path + "' is passed to '" + refs[j].param + "' while '" + refs[i].path +
+                    "' is also passed to '" + refs[i].param + "'", refs[j].arg,
+                    "the function could change the object through one name while reading it through the other; "
+                    "pass a copy for one of them");
+        }
+}
+
+// `name` still means PyCPP's built-in (no variable or function of the user's hides it)
+bool SemanticAnalyzer::isBuiltinNamed(const std::string& name) {
+    Symbol* s = findSymbol(name);
+    return s && s->builtin;
+}
+
+// "std::unique_ptr<Enemy>" / "std::shared_ptr<Enemy>" -> "Enemy" (else "")
+std::string SemanticAnalyzer::smartPointee(const std::string& type) {
+    for (const char* prefix : { "std::unique_ptr<", "std::shared_ptr<" }) {
+        const std::string p = prefix;
+        if (startsWith(type, p) && type.back() == '>') return type.substr(p.size(), type.size() - p.size() - 1);
+    }
+    return "";
+}
+
+// What `.member` is looked up on: a pointer's or smart pointer's object
+std::string SemanticAnalyzer::objectTypeForMember(std::string type) {
+    if (!type.empty() && type.back() == '*') type.pop_back();
+    if (const std::string inner = smartPointee(type); !inner.empty()) return inner;
+    return type;
+}
+
+// box/shared passed where a *T is expected: lend the raw pointer (pycpp::borrow -> .get()).
+// The owner keeps the object; the lifetime checker makes sure a local owner's pointer does not
+// outlive it.
+void SemanticAnalyzer::borrowIfSmart(std::unique_ptr<Expr>& value, const std::string& target) {
+    if (!value || target.empty() || target.back() != '*') return;
+    const std::string inner = smartPointee(getExpressionType(value.get()));
+    if (inner.empty()) return;
+    const std::string pointee = target.substr(0, target.size() - 1);
+    if (inner != pointee && !isSubclassOf(inner, pointee) && pointee != "void") return;
+    auto borrow = std::make_unique<CallExpr>();
+    borrow->line = value->line;
+    borrow->column = value->column;
+    borrow->span_line = value->span_line; borrow->span_column = value->span_column;
+    borrow->span_end_line = value->span_end_line; borrow->span_end_column = value->span_end_column;
+    auto callee = std::make_unique<Identifier>();
+    callee->name = "pycpp::borrow";
+    callee->line = value->line;
+    callee->column = value->column;
+    borrow->callee = std::move(callee);
+    borrow->arguments.push_back(std::move(value));
+    value = std::move(borrow);
+}
+
+// Destroying a value of this type runs a __del__ (the class or a base defines one; also through
+// a box/shared that owns such an object)
+bool SemanticAnalyzer::runsCleanup(const std::string& type, int depth) {
+    if (depth > 16 || type.empty()) return false;
+    if (const std::string inner = smartPointee(type); !inner.empty()) return runsCleanup(inner, depth + 1);
+    if (startsWith(type, "std::vector<") || startsWith(type, "std::map<") || startsWith(type, "std::tuple<")) {
+        const size_t open = type.find('<');
+        for (const auto& part : splitTypeArgs(type.substr(open + 1, type.size() - open - 2)))
+            if (runsCleanup(part, depth + 1)) return true;
+        return false;
+    }
+    std::string cls = type;
+    for (int up = 0; up < 64 && !cls.empty(); ++up) {
+        auto it = classes.find(cls);
+        if (it == classes.end()) return false;
+        if (it->second.methods.count("__del__")) return true;
+        for (const auto& [name, attr] : it->second.attributes) {   // a member that cleans up
+            (void)name;
+            if (attr.type != type && runsCleanup(attr.type, depth + 1)) return true;
+        }
+        cls = it->second.base_class;
+    }
+    return false;
+}
+
+// A value whose type has a single owner (box[T], a class with __del__, or anything holding one)
+// cannot be copied: the copy would free or clean up the same thing twice.
+bool SemanticAnalyzer::isMoveOnly(const std::string& type, int depth) {
+    return !whyMoveOnly(type, depth).empty();
+}
+
+// The innermost reason a type is move-only, in PyCPP terms ("" when it can be copied)
+std::string SemanticAnalyzer::whyMoveOnly(const std::string& type, int depth) {
+    if (depth > 16 || type.empty()) return "";
+    if (startsWith(type, "std::unique_ptr<")) return friendlyType(type) + " has a single owner";
+    if (startsWith(type, "std::vector<") || startsWith(type, "std::map<") || startsWith(type, "std::tuple<") ||
+        startsWith(type, "std::set<")) {
+        const size_t open = type.find('<');
+        for (const auto& part : splitTypeArgs(type.substr(open + 1, type.size() - open - 2)))
+            if (std::string why = whyMoveOnly(part, depth + 1); !why.empty()) return why;
+        return "";
+    }
+    std::string cls = type;
+    for (int up = 0; up < 64 && !cls.empty(); ++up) {
+        auto it = classes.find(cls);
+        if (it == classes.end()) return "";
+        if (it->second.methods.count("__del__")) return "'" + cls + "' has __del__, so each object is cleaned up once";
+        for (const auto& [name, attr] : it->second.attributes) {
+            (void)name;
+            if (attr.type == type) continue;
+            if (std::string why = whyMoveOnly(attr.type, depth + 1); !why.empty()) return why;
+        }
+        cls = it->second.base_class;
+    }
+    return "";
+}
+
+// `y = x`, f(x), return self.x, [x], xs.append(x) with x of a move-only type
+void SemanticAnalyzer::checkNotCopied(Expr* value, const std::string& type, const std::string& where) {
+    if (!value) return;
+    bool place = dynamic_cast<Identifier*>(value) || dynamic_cast<MemberAccess*>(value) ||
+                 (dynamic_cast<CallExpr*>(value) && static_cast<CallExpr*>(value)->is_subscript) ||
+                 (dynamic_cast<UnaryOp*>(value) && static_cast<UnaryOp*>(value)->op == "*");
+    if (auto c = dynamic_cast<CallExpr*>(value); c && !c->is_subscript)   // max(xs, key=...) is an element of xs
+        if (auto id = dynamic_cast<Identifier*>(c->callee.get());
+            id && (id->name == "max" || id->name == "min") && isBuiltinNamed(id->name) && !c->arguments.empty() &&
+            (dynamic_cast<Identifier*>(c->arguments[0].get()) || dynamic_cast<MemberAccess*>(c->arguments[0].get())))
+            place = true;
+    if (!place) return;   // a call result, a literal or move(x) is a new value: nothing is copied
+    if (auto id = dynamic_cast<Identifier*>(value)) {
+        Symbol* s = findSymbol(id->name);
+        if (!s || s->type == "function" || s->type == "class" || s->type == "imported_symbol") return;
+    }
+    if (auto m = dynamic_cast<MemberAccess*>(value); m && m->enum_property) return;
+    const std::string t = getExpressionType(value);
+    const std::string why = whyMoveOnly(t.empty() || t == "auto" ? type : t);
+    if (why.empty()) return;
+    std::function<std::string(Expr*)> dotted = [&](Expr* e) -> std::string {
+        if (auto id = dynamic_cast<Identifier*>(e)) return id->name;
+        if (auto m = dynamic_cast<MemberAccess*>(e)) {
+            const std::string base = dotted(m->object.get());
+            return base.empty() ? "" : base + "." + m->member;
+        }
+        return "";
+    };
+    const std::string name = dotted(value);
+    const std::string text = name.empty() ? "this value" : "'" + name + "'";
+    const std::string hint = isBuiltinNamed("move")
+        ? "hand it over with move(" + (name.empty() ? std::string("...") : name) +
+          ") (the original is then empty), lend it as &T or *T, or use shared[T]"
+        : "`move` in this file is your own function, which hides the built-in move(); rename it to hand values over "
+          "with move(x), or lend the value as &T or *T";
+    errorAt("E0117", "cannot copy " + text + " " + where + ": " + why, value, hint);
+}
+
+// A box/shared given where &T is expected: lend the object itself (pycpp::deref)
+void SemanticAnalyzer::lendIfSmart(std::unique_ptr<Expr>& value, const std::string& target, char passing) {
+    if (passing == 'p') { borrowIfSmart(value, target); return; }
+    if ((passing != 'r' && passing != 'c') || !value) return;
+    const std::string inner = smartPointee(getExpressionType(value.get()));
+    if (inner.empty() || (inner != target && !isSubclassOf(inner, target))) return;
+    auto lend = std::make_unique<CallExpr>();
+    lend->line = value->line;
+    lend->column = value->column;
+    lend->span_line = value->span_line; lend->span_column = value->span_column;
+    lend->span_end_line = value->span_end_line; lend->span_end_column = value->span_end_column;
+    auto callee = std::make_unique<Identifier>();
+    callee->name = "pycpp::deref";
+    callee->line = value->line;
+    callee->column = value->column;
+    lend->callee = std::move(callee);
+    lend->arguments.push_back(std::move(value));
+    value = std::move(lend);
 }
 
 // The enum a name refers to (Direction in Direction.UP), or "" when it is not an enum
@@ -2030,9 +2414,20 @@ void SemanticAnalyzer::analyzeReturnStmt(ReturnStmt* return_stmt) {
     if (!return_stmt->value) return;
     if (auto lam = dynamic_cast<Lambda*>(return_stmt->value.get())) lam->by_value = true;   // it outlives this call
     analyzeExpression(return_stmt->value.get());
+    borrowIfSmart(return_stmt->value, current_function->return_type);   // -> *T from a box
 
     const std::string return_type = getExpressionType(return_stmt->value.get());
     adoptSequenceType(return_stmt->value.get(), current_function->return_type);
+    // `return x` of a local (or by-value parameter) moves it out, as in C++; anything else is a copy
+    bool moves_out = false;
+    if (auto id = dynamic_cast<Identifier*>(return_stmt->value.get())) {
+        Symbol* s = findSymbol(id->name);
+        moves_out = s && s->scope_level > 0;
+        if (current_def)
+            for (auto& p : current_def->parameters)
+                if (p.name == id->name && passingOf(p.type.get()) != 'v') moves_out = false;
+    }
+    if (!moves_out) checkNotCopied(return_stmt->value.get(), current_function->return_type, "by returning it");
     if (return_type == "void" && current_function->return_type != "void") {
         errorAt("E0105", "this returns the result of a call that returns nothing", return_stmt->value.get());
     }
@@ -2399,6 +2794,7 @@ void SemanticAnalyzer::registerMethods(ClassSymbol& sym, std::vector<std::unique
         for (const auto& param : method->parameters) {
             if (param.name == "self") continue;
             m.parameters.emplace_back(param.name, typeToString(param.type.get()));
+            m.passing += passingOf(param.type.get());
             if (param.kwvariadic) m.kwvariadic = true;   /* fix.py3:kw-reg-method */
             else if (param.variadic) m.variadic = true;   /* fix.py2:va-reg-method */
             else if (!param.default_value) m.required = m.parameters.size();
@@ -2490,6 +2886,16 @@ std::unique_ptr<Type> SemanticAnalyzer::typeFromString(const std::string& t) {
         dict->value_type = typeFromString(kv.second);
         dict->name = "std::map<" + dict->key_type->name + "," + dict->value_type->name + ">";
         return dict;
+    }
+    for (const auto& [prefix, name] : { std::pair<const char*, const char*>{"std::unique_ptr<", "box"},
+                                        {"std::shared_ptr<", "shared"}, {"std::weak_ptr<", "weak"} }) {
+        const std::string p = prefix;
+        if (startsWith(t, p) && t.back() == '>') {
+            auto smart = std::make_unique<BasicType>();
+            smart->name = name;
+            smart->type_args.push_back(typeFromString(t.substr(p.size(), t.size() - p.size() - 1)));
+            return smart;
+        }
     }
     if (startsWith(t, "std::tuple<") && t.back() == '>') {
         auto tup = std::make_unique<BasicType>();
@@ -2719,7 +3125,11 @@ void SemanticAnalyzer::checkCallArguments(CallExpr* call, const std::string& wha
     }
     for (size_t i = 0; i < given && i < total; ++i) {
         const std::string& expected = fs.parameters[i].second;
+        const char passing = i < fs.passing.size() ? fs.passing[i] : 'v';
+        lendIfSmart(call->arguments[i], expected, passing);   // f(box) for def f(p: *T) or def f(e: &T)
         Expr* arg = call->arguments[i].get();
+        if (passing == 'v')
+            checkNotCopied(arg, expected, "into the parameter '" + fs.parameters[i].first + "' of " + short_what);
         const std::string found = getExpressionType(arg);
         const bool expected_known = isSimpleType(expected) || classes.count(expected) > 0;
         const bool found_known = isSimpleType(found) || classes.count(found) > 0;
@@ -2752,15 +3162,25 @@ void SemanticAnalyzer::checkSuper(CallExpr* super_call) {
 
 // Built-in method calls (str/list/dict/set) and calls of methods of PyCPP classes.
 void SemanticAnalyzer::checkMethodCall(CallExpr* call, MemberAccess* member) {
-    std::string object_type = getExpressionType(member->object.get());
-    if (!object_type.empty() && object_type.back() == '*') object_type.pop_back();
+    if (const std::string raw = getExpressionType(member->object.get()); startsWith(raw, "std::weak_ptr<")) {
+        if (member->member != "lock" && member->member != "expired")
+            errorAt("E0124", "a " + friendlyType(raw) + " does not keep its object alive, so it has no '" +
+                    member->member + "'", member,
+                    "get the object first: `s = w.lock()`, then `if s is not None:`");
+        else if (!call->arguments.empty())
+            errorAt("E0106", "'" + member->member + "()' takes no arguments", member);
+        return;
+    }
+    const std::string object_type = objectTypeForMember(getExpressionType(member->object.get()));
     const std::string& name = member->member;
 
     if (const ClassSymbol* cls = classOf(object_type); cls && (!cls->is_struct || !cls->methods.empty())) {
         if (const FunctionSymbol* m = findMethod(object_type, name)) {
-            if (!m->generic)
+            if (!m->generic) {
                 checkCallArguments(call, "method '" + object_type + "." + name + "'", *m,
                                    static_cast<int>(name.size()));
+                checkAliasing(call, *m, member->object.get());
+            }
             return;
         }
         if (findAttribute(object_type, name) || !classFullyKnown(object_type)) return;   // a callable member
@@ -2834,6 +3254,21 @@ void SemanticAnalyzer::checkMethodCall(CallExpr* call, MemberAccess* member) {
         if ((name == "split" || name == "rsplit") && given == 2) expected[1] = "int";
         if (name == "replace" && given == 3) expected[2] = "int";
     }
+    if (r == pycpp::Receiver::List && (name == "append" || name == "insert") && given >= 1)   // xs.append(b)
+        checkNotCopied(call->arguments[given - 1].get(), elem, "into the list");
+    if (r == pycpp::Receiver::Set && name == "add" && given == 1)
+        checkNotCopied(call->arguments[0].get(), elem, "into the set");
+    if (r == pycpp::Receiver::Dict && name == "setdefault" && given == 2)
+        checkNotCopied(call->arguments[1].get(), mapTypes(object_type).second, "into the dict");
+    {   // d.get(k) returns a copy of the value; xs.copy() copies every element
+        const std::string held = r == pycpp::Receiver::Dict ? mapTypes(object_type).second : elem;
+        if ((name == "get" && r == pycpp::Receiver::Dict) || name == "copy")
+            if (const std::string why = whyMoveOnly(held); !why.empty())
+                errorAt("E0117", "'" + name + "()' would copy " + (name == "get" ? "the value" : "every element") +
+                        ", and " + why, member,
+                        name == "get" ? "use d[k] (after checking `k in d`), or d.pop(k) to take the value out"
+                                      : "loop over the original instead of copying it");
+    }
     for (size_t i = 0; i < given; ++i) {
         if (expected[i].empty()) continue;
         Expr* arg = call->arguments[i].get();
@@ -2897,7 +3332,9 @@ void SemanticAnalyzer::inferDeclaration(std::unique_ptr<Stmt>& stmt) {
     if (!bin || bin->op != "=") return;
     auto id = dynamic_cast<Identifier*>(bin->left.get());
     if (!id || id->name == "self" || id->name.find("::") != std::string::npos) return;
-    if (findSymbol(id->name) || functions.count(id->name) || classes.count(id->name)) return;
+    // a built-in name (sum, max, move, box, ...) can be reused for a local, as in Python
+    if (Symbol* existing = findSymbol(id->name); existing && !existing->builtin) return;
+    if (functions.count(id->name) || classes.count(id->name)) return;
     if (current_class && findAttribute(current_class->name, id->name)) return;   // implicit self member
     if (auto chained = dynamic_cast<BinaryOp*>(bin->right.get()); chained && chained->op == "=") return;
 

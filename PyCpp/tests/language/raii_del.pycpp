@@ -1,0 +1,63 @@
+# expect-stdout: open a open b close b | open c took c close c | open a2 close a | open heap close heap open boxed close boxed | open l1 end sound 2 tex 2 tex 1 close l1 close a2
+# __del__ runs when an object goes away: end of its block, reassignment, mem.free, an emptied
+# box, a moved-into parameter, list elements. A derived __del__ runs once, before the base's.
+log: list[str] = []
+
+class File:
+    def __init__(self, name: str):
+        self.name = name
+        log.append("open " + name)
+
+    def __del__(self):
+        log.append("close " + self.name)
+
+class Texture:
+    def __init__(self, id: int):
+        self.id = id
+
+    def __del__(self):
+        log.append("tex " + str(self.id))
+
+class Sprite(Texture):
+    def __init__(self, id: int):
+        super().__init__(id)
+
+class Sound(Texture):
+    def __init__(self, id: int):
+        super().__init__(id)
+
+    def __del__(self):
+        log.append("sound " + str(self.id))
+        super().__del__()
+
+def take(f: File):
+    log.append("took " + f.name)
+
+def make(name: str) -> File:
+    f = File(name)
+    return f
+
+def scenario():
+    a = File("a")
+    if True:
+        b = File("b")
+    log.append("|")
+    take(make("c"))
+    log.append("|")
+    a = File("a2")
+    log.append("|")
+    p = mem.alloc[File]("heap")
+    mem.free(p)
+    bx = box[File]("boxed")
+    bx = None
+    log.append("|")
+    files: list[File] = []
+    files.append(File("l1"))
+    s = Sprite(1)
+    snd = Sound(2)
+    log.append("end")
+
+def main() -> int:
+    scenario()
+    print(" ".join(log))
+    return 0

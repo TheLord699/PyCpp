@@ -1,0 +1,67 @@
+# expect-stdout: a: orc(10) 10
+# expect-stdout: moved: orc(10) True
+# expect-stdout: again: rat(1)
+# expect-stdout: boss: lich(100)
+# expect-stdout: team: [x(0), y(1), orc(9)]
+# expect-stdout: locked: ghost(7) False
+# expect-stdout: expired: True True
+# expect-stdout: borrowed: imp
+# expect-stdout: empty: None
+# box[T] (single owner), shared[T] (shared, reference counted), weak[T] (observer), move(x)
+class Enemy:
+    def __init__(self, name: str, hp: int):
+        self.name = name
+        self.hp = hp
+
+    def hit(self, dmg: int):
+        self.hp -= dmg
+
+    def __str__(self) -> str:
+        return f"{self.name}({self.hp})"
+
+class Boss(Enemy):
+    def __init__(self, name: str):
+        super().__init__(name, 100)
+
+def damage(e: *Enemy, n: int):
+    e.hit(n)
+
+def heal(e: &Enemy):
+    e.hp += 5
+
+def make(name: str) -> box[Enemy]:
+    return box[Enemy](name, 10)
+
+def main() -> int:
+    a = box[Enemy]("orc", 10)
+    a.hit(3)
+    damage(a, 2)
+    heal(a)
+    print("a:", a, a.hp)
+    b: box[Enemy] = make("imp")
+    c = move(a)
+    print("moved:", c, a is None)
+    a = box[Enemy]("rat", 1)
+    print("again:", a)
+    boss: box[Enemy] = box[Boss]("lich")
+    print("boss:", boss)
+    team: list[box[Enemy]] = [box[Enemy]("x", 1), box[Enemy]("y", 2)]
+    team.append(move(c))
+    for e in team:
+        e.hit(1)
+    print("team:", team)
+    s = shared[Enemy]("ghost", 7)
+    t = s
+    w: weak[Enemy] = s
+    got = w.lock()
+    if got is not None:
+        print("locked:", got, w.expired())
+    s = None
+    t = None
+    got = None
+    print("expired:", w.expired(), w.lock() is None)
+    p: *Enemy = b
+    print("borrowed:", p.name)
+    b = None
+    print("empty:", b)
+    return 0

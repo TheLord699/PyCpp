@@ -1,0 +1,14 @@
+# expect-exit: 1
+# expect-stderr: error[E0120]: a pointer to the local 'x' is stored in 'self.target', which outlives this function
+class Camera:
+    def __init__(self):
+        self.target: *int = None
+
+    def follow_temp(self):
+        x = 3
+        self.target = &x
+
+def main() -> int:
+    c = Camera()
+    c.follow_temp()
+    return 0

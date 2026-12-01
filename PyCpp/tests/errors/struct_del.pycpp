@@ -1,0 +1,11 @@
+# expect-exit: 1
+# expect-stderr: error[E0013]: a struct cannot have __del__
+# expect-stderr: use a class for cleanup code
+struct S:
+    a: int
+
+    def __del__(self):
+        print("x")
+
+def main() -> int:
+    return 0

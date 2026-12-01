@@ -1,0 +1,9 @@
+# args: --borrow-check
+# expect-exit: 1
+# expect-stderr: error[E0120]: 'p' points into 'xs', which was resized since
+def main() -> int:
+    xs = [1, 2, 3]
+    p = &xs[0]
+    xs.append(4)
+    print(*p)
+    return 0

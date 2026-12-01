@@ -1,0 +1,15 @@
+# args: --borrow-check
+# expect-exit: 1
+# expect-stderr: error[E0125]: the memory allocated for 'p' is never freed
+# expect-stderr: passing it to a function only lends it
+class Node:
+    def __init__(self, v: int):
+        self.v = v
+
+def show(n: *Node):
+    print(n.v)
+
+def main() -> int:
+    p = mem.alloc[Node](4)
+    show(p)
+    return 0

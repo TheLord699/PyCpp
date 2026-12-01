@@ -96,7 +96,8 @@ inline bool isBuiltinFunctionName(const std::string& name) {
         "endswith", "lower", "upper", "capitalize", "title", "open", "read", "write", "close", "seek",
         "tell", "math", "sqrt", "sin", "cos", "tan", "log", "log10", "exp", "ceil", "floor",
         "random", "randint", "choice", "shuffle", "uniform", "exit", "quit", "help", "dir", "vars",
-        "locals", "globals", "id", "hash", "del", "gc", "malloc", "free", "any", "all", "repr" };
+        "locals", "globals", "id", "hash", "del", "gc", "malloc", "free", "any", "all", "repr",
+        "box", "shared", "weak", "move" };
     for (const char* n : names)
         if (name == n) return true;
     return false;

@@ -137,6 +137,7 @@ struct Options {
     bool useCache = true;     // --no-cache: rebuild every module
     bool usePch = true;       // --no-pch: don't precompile the runtime header
     bool autoLink = true;     // --no-auto-link: `use <raylib.h>` does not link raylib by itself
+    bool borrowCheck = false; // --borrow-check: strict ownership rules (also `# pycpp: borrow-check` in a file)
     bool debug = false;       // -g / --debug: build with debug information
     bool launchDebugger = false;   // `pycpp debug file`: build with -g, then open it in a debugger
     unsigned jobs = 0;        // -j N (0: one per CPU core)
@@ -272,6 +273,20 @@ struct FrontEnd {
 
 // Parse every module first, then analyse them in dependency order (a module after the
 // modules it imports), so calls into another module are checked against its signatures.
+// A line `# pycpp: borrow-check` turns the strict ownership checks on for that file
+static bool wantsBorrowCheck(const std::string& source) {
+    std::istringstream lines(source);
+    std::string line;
+    while (std::getline(lines, line)) {
+        size_t i = line.find_first_not_of(" \t");
+        if (i == std::string::npos || line[i] != '#') continue;
+        std::string rest = line.substr(i + 1);
+        rest.erase(std::remove_if(rest.begin(), rest.end(), [](unsigned char c) { return std::isspace(c); }), rest.end());
+        if (rest == "pycpp:borrow-check") return true;
+    }
+    return false;
+}
+
 static FrontEnd runFrontEnd(const Options& opt, bool requireMain) {
     FrontEnd fe;
     ImportResolver resolver;
@@ -373,7 +388,9 @@ static FrontEnd runFrontEnd(const Options& opt, bool requireMain) {
     for (size_t i : order) {
         auto& [file, ast] = fe.modules[i];
         if (opt.verbose) TerminalFormatter::printInfo("Analysing: " + file);
-        pycpp::setSource(file, readSource(file));
+        const std::string source_text = readSource(file);
+        pycpp::setSource(file, source_text);
+        SemanticAnalyzer::borrowCheck() = opt.borrowCheck || wantsBorrowCheck(source_text);
         SemanticAnalyzer analyzer;
         analyzer.setModuleStem(fe.stems.at(file));
         analyzer.analyze(ast);
@@ -1006,6 +1023,8 @@ void printUsage(const std::string& programName) {
     std::cout << "  --linker-flags <flags>  Extra flags passed to the linker. Usually not needed: write\n";
     std::cout << "                   `link \"name\"` in the source, and `use <raylib.h>` links raylib itself\n";
     std::cout << "  --no-auto-link   Don't link the libraries of well-known headers (raylib.h, ...)\n";
+    std::cout << "  --borrow-check   Strict ownership checks: leaks are errors, borrowed pointers may not be\n";
+    std::cout << "                   stored, no aliased & arguments (per file: `# pycpp: borrow-check`)\n";
     std::cout << "  -I <path>        Add directory to import search path\n\n";
     std::cout << "Examples:\n";
     std::cout << "  " << programName << " program.pycpp                          # Multi-file compilation with auto-deps\n";
@@ -1084,6 +1103,7 @@ static int runPycpp(int argc, char* argv[]) {
         else if (arg == "--no-cache") opt.useCache = false;
         else if (arg == "--no-pch") opt.usePch = false;
         else if (arg == "--no-auto-link") opt.autoLink = false;
+        else if (arg == "--borrow-check") opt.borrowCheck = true;
         else if (valueOf(i, arg, "--error-format", value)) {
             if (value == "\x01") return 1;
             if (value == "human") pycpp::errorFormat() = pycpp::ErrorFormat::Human;
@@ -1133,7 +1153,7 @@ static int runPycpp(int argc, char* argv[]) {
         else if (!arg.empty() && arg[0] == '-') {
             static const std::vector<std::string> known_options = { "-h", "--help", "-v", "--verbose", "--keep-temp",
                 "-b", "--build", "--no-compile", "--no-line-directives", "--single-file", "--compiler", "--linker-flags", "-I", "-o",
-                "--check", "--watch", "--error-format", "--jobs", "--no-cache", "--no-pch", "--no-auto-link", "--debug", "--explain" };
+                "--check", "--watch", "--error-format", "--jobs", "--no-cache", "--no-pch", "--no-auto-link", "--borrow-check", "--debug", "--explain" };
             const std::string guess = pycpp::closestMatch(arg, known_options);
             TerminalFormatter::printError("E0301", "unknown option '" + arg + "'",
                 guess.empty() ? std::string("run `pycpp --help` to list the available options")

@@ -1,0 +1,12 @@
+# expect-exit: 1
+# expect-stderr: error[E0117]: cannot copy 'a' into 'b': box[Enemy] has a single owner
+# expect-stderr: hand it over with move(a)
+class Enemy:
+    def __init__(self, hp: int):
+        self.hp = hp
+
+def main() -> int:
+    a = box[Enemy](3)
+    b = a
+    print(b.hp)
+    return 0

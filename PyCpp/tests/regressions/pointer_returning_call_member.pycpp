@@ -1,0 +1,23 @@
+# expect-stdout: 1 2 2 7 4
+# Members of a call's result: a.me().n through a returned pointer, make().n through a box
+class Node:
+    def __init__(self, n: int):
+        self.n = n
+        self.next: *Node = None
+
+    def me(self) -> *Node:
+        return &self
+
+    def follow(self) -> *Node:
+        return self.next
+
+def make(n: int) -> box[Node]:
+    return box[Node](n)
+
+def main() -> int:
+    a = Node(1)
+    b = Node(2)
+    a.next = &b
+    nodes: list[*Node] = [&a, &b]
+    print(a.me().n, a.follow().n, a.me().follow().n, make(7).n, max(nodes, key=lambda p: p.n).n * 2)
+    return 0

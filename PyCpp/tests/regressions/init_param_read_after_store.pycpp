@@ -1,0 +1,13 @@
+# expect-stdout: open a.txt
+# expect-stdout: kept a.txt
+# A str parameter stored in a member is still readable afterwards in __init__ (it used to be
+# moved into the member, leaving the parameter empty).
+class File:
+    def __init__(self, name: str):
+        self.name = name
+        print("open", name)
+
+def main() -> int:
+    f = File("a.txt")
+    print("kept", f.name)
+    return 0

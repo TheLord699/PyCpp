@@ -156,7 +156,8 @@ If the selected compiler cannot be found, PyCPP reports an error rather than sil
 - Native STL integration.
 - Headerless development — no `.h` or `.hpp` files.
 - Full C/C++ interoperability.
-- Manual memory management.
+- Memory you control: plain values, RAII cleanup with `__del__`, the smart pointers `box[T]`, `shared[T]` and `weak[T]`, explicit moves with `move(x)`, and raw `mem.alloc`/`mem.free` when you need them.
+- Compile-time lifetime checks: use after move, use after free, double free, dangling pointers, collections changed while being looped over, leaks; optional strict borrow checking (`--borrow-check`).
 - Templates and compile-time evaluation.
 - Python-like imports and modules.
 - Flexible function argument passing.
@@ -246,7 +247,7 @@ The compiler automatically handles C++ syntax generation.
 
 Besides Python's keywords, these words are reserved and cannot be used as variable, parameter or function names: `struct`, `use`, `template`, `typename`, `constexpr`, `unsafe`, `defer`, `match`, `case`, `void`, `auto`, `char`, `double`, `string`, `vector`, `array`, `NoneType`, `exec`, `eval`, `compile`, and the type names `int`, `float`, `bool`, `str`, `list`, `dict`, `set`, `tuple`, `i32`, `i64`, `f32`, `f64`.
 
-Names of built-in functions (`len`, `max`, `log`, `read`, `format`, `id`, ...) are **not** reserved: they can be used for variables, parameters, functions and methods. `enum` and `link` are only keywords where they start an enum or a link line.
+Names of built-in functions (`len`, `max`, `log`, `read`, `format`, `id`, `move`, `box`, ...) are **not** reserved: they can be used for variables (local or module-level), parameters, functions and methods; the user's definition then hides the built-in, as in Python. `enum` and `link` are only keywords where they start an enum or a link line.
 
 Avoid naming a variable after a C++ keyword that is not reserved above (`new`, `delete`, `default`, `switch`, `union`, `this`, `register`, ...): PyCPP does not rename it yet, so the generated C++ does not compile.
 
@@ -420,32 +421,144 @@ Each call is type-checked at compile time.
 
 # **5. Memory Management**
 
-PyCPP provides manual memory management without a garbage collector.
+PyCPP has no garbage collector. Every object has an owner, and it is destroyed when its owner goes away — at the end of its block, when the variable gets a new value, or when the box holding it is emptied. That is ordinary C++ (RAII), with Python-like syntax on top and compile-time checks that catch the classic mistakes.
 
-Memory can be allocated and freed explicitly.
+| You want | Write | C++ |
+| --- | --- | --- |
+| a value with one owner, kept inline | `e = Enemy("orc", 10)` | `Enemy e(...)` |
+| a heap object with **one owner** | `e = box[Enemy]("orc", 10)` | `std::unique_ptr<Enemy>` |
+| a heap object with **several owners** | `s = shared[Texture]("grass.png")` | `std::shared_ptr<Texture>` |
+| to **observe** a shared object without keeping it alive | `w: weak[Texture] = s` | `std::weak_ptr<Texture>` |
+| to **lend** an object to a function | `def f(e: &Enemy)` / `def f(e: *Enemy)` | `Enemy&` / `Enemy*` |
+| to **hand over** a value | `move(x)` | `std::move(x)` |
+| cleanup code | `def __del__(self):` | the destructor |
+| full manual control | `mem.alloc[T](args)` / `mem.free(p)` | `new` / `delete` |
+
+### **5.1 Automatic cleanup: `__del__`**
+
+A class with `def __del__(self)` runs it exactly once, when the object goes away: at the end of the block that holds it, when the variable is reassigned (the old value is cleaned up first), when its `box` is emptied or freed, or when the list holding it is destroyed. This makes resources impossible to forget:
 
 ```python
+class File:
+    def __init__(self, name: str):
+        self.name = name
+        print("open", name)
+
+    def __del__(self):
+        print("close", self.name)
+
 def main() -> int:
-    player: *Player = mem.alloc[Player]()
-    player.health = 100
-    mem.free(player)
+    log = File("game.log")
+    if True:
+        tmp = File("tmp.txt")
+    # "close tmp.txt" has already happened here
+    log = File("game2.log")         # closes game.log first
+    return 0                        # closes game2.log
+```
+
+- In a class hierarchy, only the most derived `__del__` runs; it can call `super().__del__()` (which then runs once). A subclass without `__del__` inherits its base's.
+- An exception that escapes `__del__` is reported (`Exception ignored in: File.__del__`) and ignored, as in Python.
+- An object with `__del__` cannot be copied — a copy would clean up the same resource twice. Pass it as `&File`, or hand it over with `move(...)` (see 5.3). A class that holds such an object (or a `box`) is move-only too.
+- A variable kept only for its cleanup is not reported as unused.
+- Structs cannot have `__del__`: a struct is plain data that is copied freely. Use a class.
+
+### **5.2 Smart pointers: `box`, `shared`, `weak`**
+
+```python
+class Enemy:
+    def __init__(self, name: str, hp: int):
+        self.name = name
+        self.hp = hp
+
+class Boss(Enemy):
+    def __init__(self, name: str):
+        super().__init__(name, 100)
+
+def spawn(name: str) -> box[Enemy]:
+    return box[Enemy](name, 10)         # the caller becomes the owner
+
+def damage(e: *Enemy, n: int):          # borrows: the caller still owns it
+    e.hp -= n
+
+def main() -> int:
+    a = box[Enemy]("orc", 10)           # std::make_unique<Enemy>("orc", 10)
+    damage(a, 3)                        # a box is lent to a *Enemy or &Enemy parameter as is
+    print(a, a.hp)                      # members through the box: a.hp, a.hit(); print shows the object
+    enemies: list[box[Enemy]] = [box[Boss]("lich"), spawn("imp")]   # a box[Boss] is a box[Enemy]
+    enemies.append(move(a))             # a is now None
+    enemies.sort(key=lambda e: e.hp)
+    a = None                            # assigning None frees what a box holds (here: nothing)
+
+    tex = shared[Enemy]("ghost", 7)     # reference counted
+    other = tex                         # two owners; freed when the last one lets go
+    print(other.hp)
+    watcher: weak[Enemy] = tex          # does not keep it alive
+    s = watcher.lock()                  # a shared[Enemy], or None if it is gone
+    if s is not None:
+        print(s.name)
     return 0
 ```
 
-Pointers give you direct memory access. Taking an address (`&x`), dereferencing (`*ptr`), and assigning through a pointer (`*ptr = 100`) all work anywhere in the language.
+- `box[T](args)` and `shared[T](args)` pass `args` to `T`'s `__init__` (checked like a constructor call). `None` is an empty pointer: `b is None`, `b = None`.
+- A `box` can't be copied (`b2 = b1` is an error); `move(b1)` hands it over. A `shared` copies freely, adding an owner.
+- A `weak[T]` has only `.lock()` and `.expired()`: lock it before using the object.
+- Never `mem.free` a smart pointer — it frees itself.
+- A file that uses `box`, `shared` or `weak` as a name of its own (`box = Rect(...)`) keeps `box[i]` an ordinary subscript; such a file can't use `box[T](...)`.
 
-Features:
+### **5.3 Move semantics: `move(x)`**
 
-- `mem.alloc[T](args)` — allocate a `T`, passing `args` to its constructor.
-- `mem.free()` — release memory.
-- Pointer arithmetic.
-- Direct memory manipulation.
+`move(x)` hands `x`'s value over instead of copying it — to a variable, a parameter, a container or a return value. It is cheap for big strings and lists, and it is how values with a single owner (`box`, classes with `__del__`) change hands. Afterwards `x` holds nothing useful (an empty list, `None` for a box) until it is given a new value; using it before that is a compile error:
 
-Future enhancements:
+```python
+def consume(names: list[str]): ...
 
-- Ownership tracking.
-- Move semantics.
-- Safer automatic cleanup.
+names = ["a", "b"]
+consume(move(names))         # no copy
+print(names)                 # error[E0116]: 'names' is used after its value was moved away
+names = ["c"]                # fine: a new value
+```
+
+`return x` of a local moves it out automatically, and so does passing a temporary (`take(File("x"))`). Lambdas take their parameters without copying them, so `sort(key=lambda e: e.hp)` copies nothing; `max(xs, key=...)` gives the element itself, not a copy.
+
+### **5.4 Lifetime checks**
+
+These are always on. Each one reports a problem only when it is certain on every path through the code, so correct code — a move in one branch followed by a new value, a `break` right after changing a list — is never rejected.
+
+| Code | Problem |
+| --- | --- |
+| E0116 | a variable used after `move(x)` (also when it was moved in the previous iteration of a loop) |
+| E0117 | a single-owner value (`box`, class with `__del__`, or anything holding one) copied — including `list(xs)`, `sorted(xs)`, `xs + ys`, `d.get(k)` |
+| E0118 | a pointer used after `mem.free` |
+| E0119 | the same pointer freed twice |
+| E0120 | a pointer or reference to a local returned, or stored in `self`/a global where it outlives the function (also the object of a local `box` lent as `*T`) |
+| E0121 | a list, dict or set resized (`append`, `remove`, `pop`, `del`, ...) while a `for` loop goes through it |
+| E0124 | a smart pointer misused (`mem.free(box)`, a `weak` used without `.lock()`) |
+| W0011 | memory from `mem.alloc` that is never freed, returned or handed over — write `defer mem.free(p)` right after allocating, or use `box` |
+
+### **5.5 Strict borrow checking: `--borrow-check`**
+
+`pycpp --borrow-check main.pycpp` — or a line `# pycpp: borrow-check` in a file, for that file only — adds Rust-style rules on top: raw pointers and references only *lend* an object, and ownership must be visible in the types.
+
+| Code | Rule |
+| --- | --- |
+| E0122 | one object passed to two reference/pointer parameters of a call where one can change it (`add_into(a, a)`, `a.merge(a)`) |
+| E0123 | a borrowed pointer (a `*T` parameter, or `&param`) stored in a field, a container or a global — store a `shared[T]`/`weak[T]`, or take a `box[T]` |
+| E0125 | a leak is an error, and passing a pointer to a function no longer counts as handing it over |
+| E0120 | a pointer into a list (`p = &xs[i]`) used after the list was resized |
+
+### **5.6 Manual memory**
+
+`mem.alloc[T](args)` and `mem.free(p)` remain for full control — they are `new` and `delete`:
+
+```python
+def main() -> int:
+    player: *Player = mem.alloc[Player]("Alex", 100)
+    defer mem.free(player)          # freed at the end of the block, however it is left
+    player.health = 100
+    return 0
+```
+
+Pointers give you direct memory access. Taking an address (`&x`), dereferencing (`*ptr`), and assigning through a pointer (`*ptr = 100`) all work anywhere in the language, as does pointer arithmetic.
 
 # **6. Control Flow**
 
@@ -636,7 +749,9 @@ Output:
 Notes:
 
 - Typed `self.x: T` assignments in `__init__` become class members, and are initialised in the constructor's initializer list rather than assigned in its body.
-- A `str` parameter taken by value is moved into the member (`std::move`), so constructing a `Player` costs no extra string copy.
+- A `str`, list or dict parameter taken by value is moved into the member (`std::move`) when `__init__` does not use it again, so constructing a `Player` costs no extra string copy.
+- `self.x = <any expression>` in `__init__` declares the member with the type of that expression (`self.pos = Vec2(0, 0)`). An empty collection or `None` says nothing about the type, so it needs one: `self.items: list[int] = []`, `self.target: *Enemy = None` (error E0114 otherwise).
+- `def main():` without a return type is fine: it becomes `int main()` and returns 0.
 - Class members are `public` by default, matching Python's attribute access.
 - `print()` writes `'\n'` rather than `std::endl`, so it doesn't force a flush on every call. `pycpp::to_str` formats values the way Python prints them (`True`, `3.0`, `[1, 2]`).
 - The module's declarations live in `namespace pycpp_main`, so two modules can define the same names; `main()` itself stays global.
@@ -1083,6 +1198,7 @@ error: could not compile due to 1 error
 | `--compiler <c>` | C++ compiler for the generated code: `gcc`, `clang`, `msvc` or `auto` (see 15.1). |
 | `--linker-flags "<flags>"` | Extra flags for the linker, e.g. `--linker-flags "-L./libs"`. Optional: libraries are named in the source with `link "name"` (see [Linking libraries](#linking-libraries)). |
 | `--no-auto-link` | Don't link the libraries that well-known headers such as `<raylib.h>` bring with them. |
+| `--borrow-check` | Strict ownership rules (see [5.5](#55-strict-borrow-checking---borrow-check)); per file: a `# pycpp: borrow-check` line. |
 | `-I <dir>`      | Add a directory to the import search path (repeatable).                  |
 | `--single-file` | Compile only the given file; its imports are not compiled with it.       |
 | `--no-line-directives` | Leave the `#line` directives out of the generated C++ (C++ errors then point at the `.cpp`, not the `.pycpp`). |
@@ -1259,7 +1375,9 @@ summary (`could not compile due to 2 errors; 1 warning emitted`). Set `NO_COLOR=
 
 Compile-time checks include: unknown names and types (with "did you mean"), slice indices that are not integers, wrong argument counts and types in calls to
 your own functions, methods and constructors, unknown methods, statements outside functions, a missing `main`, unused
-variables, unreachable code, functions that can end without returning, and floats or true divisions stored in integers.
+variables, unreachable code, functions that can end without returning, floats or true divisions stored in integers, and
+the lifetime checks of section 5.4 (use after move or free, double free, dangling pointers, collections changed while
+iterated, leaks).
 The generated C++ carries `#line` directives, so if the C++ compiler still rejects something, the error is shown against
 the PyCPP line that produced it.
 

@@ -24,6 +24,7 @@ add_executable(PyCpp
     "PyCpp/src/lexer.cpp" 
     "PyCpp/src/pycpp_parser.cpp" 
     "PyCpp/src/semantic_analyzer.cpp" 
+    "PyCpp/src/lifetime_checker.cpp"
     "PyCpp/src/code_generator.cpp" 
     "PyCpp/src/main.cpp"
     "PyCpp/src/ast.cpp"

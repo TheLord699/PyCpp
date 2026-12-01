@@ -1,0 +1,15 @@
+# expect-exit: 1
+# expect-stderr: error[E0116]: 'a' is used after its value was moved away
+# expect-stderr: moved by move(a) at line 13
+class Enemy:
+    def __init__(self, hp: int):
+        self.hp = hp
+
+def keep(e: box[Enemy]):
+    print(e.hp)
+
+def main() -> int:
+    a = box[Enemy](3)
+    keep(move(a))
+    print(a.hp)
+    return 0

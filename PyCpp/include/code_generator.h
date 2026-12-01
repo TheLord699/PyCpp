@@ -22,6 +22,9 @@ bool isEnum(const std::string& name);   // an `enum` of any module
 bool& lineDirectives();   // [fix2] emit #line so C++ errors point at the .pycpp source
 // [fix.py] declared type of a member (searches base classes); nullptr when unknown
 Type* memberType(const std::string& class_name, const std::string& member);
+Type* methodReturnType(const std::string& class_name, const std::string& method);   // searching base classes
+Type* functionReturnType(const std::string& function);                              // module-level functions
+bool hasClass(const std::string& name);
 }
 
 class CodeGenerator : public ASTVisitor {
@@ -32,6 +35,11 @@ private:
     ClassDef* current_class;
     std::map<std::string, std::string> imported_modules; // module name -> its C++ namespace ("" for a bare package prefix)
     std::string module_namespace;                        // namespace this module's code is wrapped in
+    bool isVoidProgramMain(FunctionDef* func) const;
+    std::set<std::string> lambda_params;   // parameters of the lambda being generated
+    std::set<std::string> builtin_named_globals;   // module variables named like a built-in function
+    bool isLocalName(const std::string& name);
+    bool isLambdaParam(Identifier* id);
     std::set<std::string> shadowed_builtins;             // user functions named like a built-in (def log)
 
     // Declared types of the variables currently in scope (innermost scope last).
@@ -63,6 +71,8 @@ private:
         int ptr = 0;             // pointer depth (Node* -> 1, Node** -> 2)
         std::string cls;         // class/struct name when it is one
         Type* elem = nullptr;    // element type when it is a list[T]
+        Type* value = nullptr;   // value type when it is a dict[K, V] (d[k] has this type)
+        Type* held = nullptr;    // T when it is a weak[T]
     };
     TypeInfo typeInfoOf(Type* type);
     TypeInfo exprTypeInfo(Expr* expr);

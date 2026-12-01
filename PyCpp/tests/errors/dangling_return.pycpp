@@ -1,0 +1,10 @@
+# expect-exit: 1
+# expect-stderr: error[E0120]: this returns a pointer to the local 'best'
+def biggest(xs: list[int]) -> *int:
+    best = xs[0]
+    return &best
+
+def main() -> int:
+    p = biggest([1, 5, 2])
+    print(*p)
+    return 0

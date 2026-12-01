@@ -1,0 +1,12 @@
+# expect-exit: 1
+# expect-stderr: error[E0118]: 'p' is used after mem.free
+# expect-stderr: freed at line 10
+class Node:
+    def __init__(self, v: int):
+        self.v = v
+
+def main() -> int:
+    p = mem.alloc[Node](4)
+    mem.free(p)
+    print(p.v)
+    return 0

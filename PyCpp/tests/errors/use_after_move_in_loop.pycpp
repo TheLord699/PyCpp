@@ -1,0 +1,11 @@
+# expect-exit: 1
+# expect-stderr: error[E0116]: 'names' is used after its value was moved away
+# expect-stderr: in the previous iteration of the loop
+def consume(names: list[str]):
+    print(len(names))
+
+def main() -> int:
+    names = ["a", "b"]
+    for i in range(3):
+        consume(move(names))
+    return 0

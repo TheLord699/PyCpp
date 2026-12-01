@@ -1,0 +1,17 @@
+# expect-exit: 1
+# expect-stderr: error[E0117]: cannot copy 'h' into the parameter 'h' of 'take'
+# expect-stderr: 'Handle' has __del__, so each object is cleaned up once
+class Handle:
+    def __init__(self, n: int):
+        self.n = n
+
+    def __del__(self):
+        print("release", self.n)
+
+def take(h: Handle):
+    print(h.n)
+
+def main() -> int:
+    h = Handle(1)
+    take(h)
+    return 0

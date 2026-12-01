@@ -15,7 +15,13 @@
 
 // ---- Class registry (inheritance across modules) ----
 namespace {
-struct ClassInfo { std::string base; std::set<std::string> members; std::map<std::string, Type*> types; /* [fix.py] */ };
+struct ClassInfo { std::string base; std::set<std::string> members; std::map<std::string, Type*> types; /* [fix.py] */
+                   bool has_del = false; /* defines __del__ */
+                   std::map<std::string, Type*> returns; /* method -> declared return type */ };
+std::map<std::string, Type*>& functionReturns() {   // module-level function -> declared return type
+    static std::map<std::string, Type*> registry;
+    return registry;
+}
 std::map<std::string, ClassInfo>& classRegistry() {
     static std::map<std::string, ClassInfo> registry;
     return registry;
@@ -44,8 +50,15 @@ void pycpp::registerClasses(Program* program) {
             enumRegistry()[en->name] = en->members;
             continue;
         }
+        if (auto fn = dynamic_cast<FunctionDef*>(stmt.get()); fn && fn->return_type && fn->type_params.empty()) {
+            // the same name in two modules: no type is known for it (rather than a wrong one)
+            auto [it, inserted] = functionReturns().emplace(fn->name, fn->return_type.get());
+            if (!inserted && it->second != fn->return_type.get()) it->second = nullptr;
+            continue;
+        }
         if (auto st = dynamic_cast<StructDef*>(stmt.get())) {
             ClassInfo& sinfo = classRegistry()[st->name];
+            for (auto& m : st->methods) if (m->return_type) sinfo.returns[m->name] = m->return_type.get();
             for (auto& f : st->fields) {
                 sinfo.members.insert(f->var_name);
                 if (f->type) sinfo.types[f->var_name] = f->type.get();
@@ -56,6 +69,10 @@ void pycpp::registerClasses(Program* program) {
         if (!cls) continue;
         ClassInfo& info = classRegistry()[cls->name];
         info.base = cls->base_class;
+        for (auto& m : cls->methods) {
+            if (m->name == "__del__") info.has_del = true;
+            if (m->return_type) info.returns[m->name] = m->return_type.get();
+        }
         for (auto& attr : cls->attributes) {
             std::string n = attr->var_name;
             if (n.rfind("self.", 0) == 0) n = n.substr(5);
@@ -90,6 +107,24 @@ Type* pycpp::memberType(const std::string& cls, const std::string& member) {
     return nullptr;
 }
 
+Type* pycpp::methodReturnType(const std::string& cls, const std::string& method) {
+    auto& reg = classRegistry();
+    std::string current = cls;
+    for (int depth = 0; depth < 64; ++depth) {
+        auto it = reg.find(current);
+        if (it == reg.end()) return nullptr;
+        if (auto found = it->second.returns.find(method); found != it->second.returns.end()) return found->second;
+        if (it->second.base.empty()) return nullptr;
+        current = it->second.base;
+    }
+    return nullptr;
+}
+
+Type* pycpp::functionReturnType(const std::string& function) {
+    auto it = functionReturns().find(function);
+    return it == functionReturns().end() ? nullptr : it->second;
+}
+
 bool pycpp::isInheritedMember(const std::string& cls, const std::string& member) {
     auto& reg = classRegistry();
     auto it = reg.find(cls);
@@ -102,6 +137,17 @@ bool pycpp::isInheritedMember(const std::string& cls, const std::string& member)
 
 bool& pycpp::lineDirectives() { static bool on = true; return on; }   // [fix2]
 
+// A base class of `cls` (not `cls` itself) defines __del__, so it already carries the alive flag
+static bool ancestorHasDel(const std::string& cls) {
+    auto& reg = classRegistry();
+    auto it = reg.find(cls);
+    for (int depth = 0; it != reg.end() && !it->second.base.empty() && depth < 64; ++depth) {
+        it = reg.find(it->second.base);
+        if (it != reg.end() && it->second.has_del) return true;
+    }
+    return false;
+}
+
 bool pycpp::hasMember(const std::string& cls, const std::string& member) {
     auto& reg = classRegistry();
     auto it = reg.find(cls);
@@ -113,7 +159,9 @@ bool pycpp::hasMember(const std::string& cls, const std::string& member) {
     return false;
 }
 
-void pycpp::resetClassRegistry() { classRegistry().clear(); enumRegistry().clear(); }
+void pycpp::resetClassRegistry() { classRegistry().clear(); enumRegistry().clear(); functionReturns().clear(); }
+
+bool pycpp::hasClass(const std::string& name) { return classRegistry().count(name) > 0; }
 
 bool pycpp::isEnum(const std::string& name) { return enumRegistry().count(name) > 0; }
 
@@ -444,7 +492,7 @@ static std::string dottedName(Expr* e) {
 // be an initializer_list of C strings.
 static std::string listLiteralPrefix(Expr* e) {
     auto list = dynamic_cast<ListLiteral*>(e);
-    if (!list) return "";
+    if (!list || !list->element_type.empty()) return "";   // pycpp::move_list<T>(...) is already a vector
     bool all_strings = !list->elements.empty();
     for (auto& el : list->elements)
         if (!dynamic_cast<StringLiteral*>(el.get()) && !dynamic_cast<FString*>(el.get())) all_strings = false;
@@ -503,9 +551,23 @@ CodeGenerator::TypeInfo CodeGenerator::typeInfoOf(Type* type) {
         cur = p->base_type.get();
         if (!cur) return info;
     }
+    if (auto weak = dynamic_cast<BasicType*>(cur); weak && weak->name == "weak" && weak->type_args.size() == 1) {
+        info.known = true;
+        info.cls = "weak";
+        info.held = weak->type_args[0].get();
+        return info;
+    }
+    // box[T] / shared[T] reach their object with '->', like a pointer
+    if (auto smart = dynamic_cast<BasicType*>(cur);
+        smart && (smart->name == "box" || smart->name == "shared") && smart->type_args.size() == 1) {
+        TypeInfo inner = typeInfoOf(smart->type_args[0].get());
+        if (inner.known) inner.ptr += info.ptr + 1;
+        return inner;
+    }
     info.known = true;
     if (auto basic = dynamic_cast<BasicType*>(cur)) info.cls = basic->name;
     else if (auto list = dynamic_cast<ListType*>(cur)) info.elem = list->element_type.get();
+    else if (auto dict = dynamic_cast<DictType*>(cur)) info.value = dict->value_type.get();
     return info;
 }
 
@@ -541,6 +603,58 @@ CodeGenerator::TypeInfo CodeGenerator::exprTypeInfo(Expr* expr) {
             if (!base.known) return none;
             if (base.ptr > 0) { base.ptr--; return base; }
             if (base.elem) return typeInfoOf(base.elem);
+            if (base.value) return typeInfoOf(base.value);   // d[k]
+            return none;
+        }
+        // the result of a call: make().hp, max(enemies, key=...).hp, e.target().hp
+        if (auto id = dynamic_cast<Identifier*>(call->callee.get())) {
+            const bool builtin = !lookupVar(id->name) && !shadowed_builtins.count(id->name);
+            if (builtin && (id->name == "box" || id->name == "shared") && call->type_args.size() == 1) {
+                TypeInfo held = typeInfoOf(call->type_args[0].get());
+                if (held.known) held.ptr++;
+                return held;
+            }
+            if (builtin && id->name == "move" && call->arguments.size() == 1) return exprTypeInfo(call->arguments[0].get());
+            if (id->name == "pycpp::borrow" && call->arguments.size() == 1) return exprTypeInfo(call->arguments[0].get());
+            if (id->name == "pycpp::deref" && call->arguments.size() == 1) {
+                TypeInfo inner = exprTypeInfo(call->arguments[0].get());
+                if (inner.known && inner.ptr > 0) inner.ptr--;
+                return inner;
+            }
+            if (builtin && (id->name == "max" || id->name == "min") && !call->arguments.empty() &&
+                !isKeywordArg(call->arguments[0].get())) {
+                size_t positional = 0;
+                for (auto& a : call->arguments) if (!isKeywordArg(a.get())) ++positional;
+                TypeInfo first = exprTypeInfo(call->arguments[0].get());
+                if (positional == 1 && first.known && first.ptr == 0 && first.elem) return typeInfoOf(first.elem);
+                return positional > 1 ? first : none;
+            }
+            if (!lookupVar(id->name)) {
+                if (Type* ret = pycpp::functionReturnType(id->name)) return typeInfoOf(ret);
+                if (pycpp::hasClass(id->name)) {   // Enemy(...): an Enemy value
+                    TypeInfo value;
+                    value.known = true;
+                    value.cls = id->name;
+                    return value;
+                }
+            }
+            return none;
+        }
+        if (auto m = dynamic_cast<MemberAccess*>(call->callee.get())) {
+            TypeInfo object = exprTypeInfo(m->object.get());
+            if (auto self = dynamic_cast<Identifier*>(m->object.get()); self && self->name == "self" && current_class) {
+                object.known = true;
+                object.ptr = 1;
+                object.cls = current_class->name;
+            }
+            if (!object.known) return none;
+            if (object.cls == "weak" && object.held && m->member == "lock") {   // w.lock(): a shared[T]
+                TypeInfo held = typeInfoOf(object.held);
+                if (held.known) held.ptr++;
+                return held;
+            }
+            if (object.ptr <= 1 && !object.cls.empty())
+                if (Type* ret = pycpp::methodReturnType(object.cls, m->member)) return typeInfoOf(ret);
         }
         return none;
     }
@@ -589,6 +703,9 @@ std::string CodeGenerator::enumTypeOf(Expr* e) {
 // pycpp::dict in generated code.
 std::string CodeGenerator::cppTypeText(const std::string& type) {
     std::string out = type;
+    if (out.find("std::unique_ptr<") != std::string::npos || out.find("std::shared_ptr<") != std::string::npos ||
+        out.find("std::weak_ptr<") != std::string::npos)
+        require("memory");
     for (size_t at = out.find("std::map<"); at != std::string::npos; at = out.find("std::map<", at)) {
         out.replace(at, 9, "pycpp::dict<");
         useRuntime();
@@ -795,7 +912,10 @@ void CodeGenerator::generateProgram(Program* program, IncludeManager& include_ma
     std::vector<std::string> import_includes;
     imported_modules.clear();
     shadowed_builtins.clear();
+    builtin_named_globals.clear();
     for (auto& stmt : program->statements) {
+        if (auto global = dynamic_cast<VarDecl*>(stmt.get()); global && pycpp::isBuiltinFunctionName(global->var_name))
+            builtin_named_globals.insert(global->var_name);   // log: list[str] = [] (would clash with ::log)
         if (auto func = dynamic_cast<FunctionDef*>(stmt.get()))
             if (pycpp::isBuiltinFunctionName(func->name)) shadowed_builtins.insert(func->name);
         if (auto from_import = dynamic_cast<ImportStmt*>(stmt.get()))
@@ -1074,7 +1194,8 @@ void CodeGenerator::collectConstructorInitializers(FunctionDef* ctor, size_t sta
         seen.insert(member);
 
         // A by-value parameter of a heavy type (string, list, dict) is moved into the
-        // member instead of being copied.
+        // member instead of being copied, when this is its only use: a later read of the
+        // parameter (print("open", name) after self.name = name) must still see the value.
         std::string init_expr;
         bool moved = false;
         if (auto ident = dynamic_cast<Identifier*>(value)) {
@@ -1086,7 +1207,7 @@ void CodeGenerator::collectConstructorInitializers(FunctionDef* ctor, size_t sta
                 if (auto basic = dynamic_cast<BasicType*>(t)) {
                     heavy = (basic->name == "std::string" || basic->name == "str");
                 }
-                if (by_value && heavy && !t->is_const) moved = true;
+                if (by_value && heavy && !t->is_const && pycpp::countNameUses(ctor->body, ident->name) == 1) moved = true;
                 break;
             }
         }
@@ -1101,6 +1222,26 @@ void CodeGenerator::collectConstructorInitializers(FunctionDef* ctor, size_t sta
         inits.emplace_back(member, init_expr);
         consumed_count++;
     }
+}
+
+// Declared in a function, block or lambda (not at module level)
+bool CodeGenerator::isLocalName(const std::string& name) {
+    for (size_t i = scopes.size(); i-- > 1;)
+        if (scopes[i].count(name)) return true;
+    return false;
+}
+
+// A parameter of the lambda being generated (its type is not known here)
+bool CodeGenerator::isLambdaParam(Identifier* id) {
+    return id && lambda_params.count(id->name) && !lookupVar(id->name);
+}
+
+// `def main():` (no return type, or -> None) at module level: emitted as int main()
+bool CodeGenerator::isVoidProgramMain(FunctionDef* func) const {
+    if (!func || func->name != "main" || current_class || !func->type_params.empty()) return false;
+    auto basic = dynamic_cast<BasicType*>(func->return_type.get());
+    if (func->return_type && !basic) return false;
+    return !basic || basic->name == "void" || basic->name == "None" || basic->name == "NoneType";
 }
 
 void CodeGenerator::generateFunction(FunctionDef* func) {
@@ -1126,6 +1267,9 @@ void CodeGenerator::generateFunction(FunctionDef* func) {
 
     if (is_constructor) {
         output << current_class->name; // constructors take the class name
+    }
+    else if (isVoidProgramMain(func)) {
+        output << "int main";   // def main(): the program's entry point still returns an exit status to C++
     }
     else {
         generateType(func->return_type.get());
@@ -1193,7 +1337,7 @@ void CodeGenerator::generateFunction(FunctionDef* func) {
     }
 
     // Add implicit return for main function if missing
-    if (func->name == "main" && func->return_type && func->return_type->name == "int") {
+    if ((func->name == "main" && func->return_type && func->return_type->name == "int") || isVoidProgramMain(func)) {
         bool has_return = false;
         for (auto& stmt : func->body) {
             if (dynamic_cast<ReturnStmt*>(stmt.get())) {
@@ -1326,6 +1470,10 @@ void CodeGenerator::extractMemberVariablesFromConstructor(FunctionDef* construct
                                         new_attr->type = std::move(bool_type);
                                     }
 
+                                    // otherwise the type the analyzer inferred: self.v = Vec(1, 2), self.b = move(b)
+                                    if (!new_attr->type && bin_op->member_type)
+                                        new_attr->type = cloneType(bin_op->member_type.get());
+
                                     // If we couldn't determine the type, use auto
                                     if (!new_attr->type) {
                                         auto auto_type = std::make_unique<BasicType>();
@@ -1397,8 +1545,53 @@ void CodeGenerator::generateClass(ClassDef* cls) {
         output << ";\n";
     }
 
-    if (pycpp::hasSubclasses(cls->name))
-        output << getIndent() << "virtual ~" << cls->name << "() = default;\n";
+    // __del__: RAII. The destructor runs it when the object goes away (end of scope, reassignment,
+    // mem.free, the owning box being emptied). Such an object is cleaned up exactly once, so it is
+    // move-only: moving it hands the duty (the alive flag) to the new object.
+    bool has_del = false;
+    for (auto& method : cls->methods) if (method->name == "__del__") has_del = true;
+    if (has_del) {
+        useRuntime();
+        const bool owns_flag = !ancestorHasDel(cls->name);
+        const std::string n = cls->name;
+        const std::string run = "if (pycpp_alive_.take()) pycpp::run_del(\"" + n + "\", [this] { this->__del__(); });";
+        if (owns_flag) output << getIndent() << "pycpp::alive_flag pycpp_alive_;   // __del__ still owed\n";
+        output << getIndent() << (pycpp::hasSubclasses(n) && cls->base_class.empty() ? "virtual " : "")
+               << "~" << n << "() { " << run << " }\n";
+        bool has_init = false;
+        for (auto& method : cls->methods) if (method->name == "__init__") has_init = true;
+        if (!has_init) output << getIndent() << n << "() = default;\n";
+        output << getIndent() << n << "(" << n << "&&) = default;\n";
+        output << getIndent() << n << "& operator=(" << n << "&& pycpp_other) noexcept {\n";
+        indent();
+        output << getIndent() << "if (this == &pycpp_other) return *this;\n";
+        output << getIndent() << run << "   // the old value is gone\n";
+        if (!cls->base_class.empty())
+            output << getIndent() << cls->base_class << "::operator=(std::move(pycpp_other));\n";
+        for (auto& attr : cls->attributes) {
+            std::string member_name = attr->var_name;
+            if (member_name.find("self.") == 0) member_name = member_name.substr(5);
+            if (pycpp::isInheritedMember(n, member_name)) continue;
+            output << getIndent() << member_name << " = std::move(pycpp_other." << member_name << ");\n";
+        }
+        if (owns_flag) output << getIndent() << "pycpp_alive_ = std::move(pycpp_other.pycpp_alive_);\n";
+        output << getIndent() << "return *this;\n";
+        dedent();
+        output << getIndent() << "}\n";
+    }
+    else if (pycpp::hasSubclasses(cls->name)) {
+        // A declared destructor would suppress the implicit move operations (objects would be
+        // copied instead of moved, and a class holding a box could not be moved at all)
+        const std::string n = cls->name;
+        output << getIndent() << "virtual ~" << n << "() = default;\n";
+        bool has_init = false;
+        for (auto& method : cls->methods) if (method->name == "__init__") has_init = true;
+        if (!has_init) output << getIndent() << n << "() = default;\n";
+        output << getIndent() << n << "(const " << n << "&) = default;\n";
+        output << getIndent() << n << "(" << n << "&&) = default;\n";
+        output << getIndent() << n << "& operator=(const " << n << "&) = default;\n";
+        output << getIndent() << n << "& operator=(" << n << "&&) = default;\n";
+    }
 
     // Generate methods, separated by blank lines
     bool first_method = true;
@@ -1523,6 +1716,16 @@ void CodeGenerator::generateType(Type* type) {
         }
         else if (basic_type->name == "None" || basic_type->name == "NoneType") {
             output << "void";
+        }
+        else if ((basic_type->name == "box" || basic_type->name == "shared" || basic_type->name == "weak") &&
+                 basic_type->type_args.size() == 1) {
+            // box[T] / shared[T] / weak[T]: the smart pointers (unique, reference-counted, non-owning)
+            require("memory");
+            output << (basic_type->name == "box" ? "std::unique_ptr<" : basic_type->name == "shared" ? "std::shared_ptr<"
+                                                                                                     : "std::weak_ptr<");
+            generateType(basic_type->type_args[0].get());
+            output << ">";
+            return;
         }
         else {
             output << cppTypeText(basic_type->name);
@@ -1653,6 +1856,42 @@ void CodeGenerator::generateExpression(Expr* expr) {
                     return;
                 }
             }
+        }
+
+        // box[T](args) -> std::make_unique<T>(args), shared[T](args) -> std::make_shared<T>(args),
+        // weak[T](s) -> std::weak_ptr<T>(s), move(x) -> std::move(x)
+        if (auto own = dynamic_cast<Identifier*>(call_expr->callee.get());
+            own && !lookupVar(own->name) && !shadowed_builtins.count(own->name) &&
+            (((own->name == "box" || own->name == "shared" || own->name == "weak") && call_expr->type_args.size() == 1) ||
+             (own->name == "move" && call_expr->type_args.empty() && call_expr->arguments.size() == 1))) {
+            if (own->name == "move") {
+                require("utility");
+                output << "std::move(";
+            }
+            else {
+                require("memory");
+                output << (own->name == "box" ? "std::make_unique<" : own->name == "shared" ? "std::make_shared<"
+                                                                                             : "std::weak_ptr<");
+                generateType(call_expr->type_args[0].get());
+                output << ">(";
+            }
+            for (size_t i = 0; i < call_expr->arguments.size(); ++i) {
+                if (i > 0) output << ", ";
+                generateExpression(call_expr->arguments[i].get());
+            }
+            output << ")";
+            return;
+        }
+        // pycpp::borrow(b) / pycpp::deref(b): inserted by the analyzer where a box is lent
+        if (auto helper = dynamic_cast<Identifier*>(call_expr->callee.get()); helper && helper->name.rfind("pycpp::", 0) == 0) {
+            useRuntime();
+            output << helper->name << "(";
+            for (size_t i = 0; i < call_expr->arguments.size(); ++i) {
+                if (i > 0) output << ", ";
+                generateExpression(call_expr->arguments[i].get());
+            }
+            output << ")";
+            return;
         }
 
         // Name[T](args): explicit generic arguments -> Name<T>(args)
@@ -1958,7 +2197,11 @@ void CodeGenerator::generateExpression(Expr* expr) {
             for (auto& arg : call_expr->arguments) if (!isKeywordArg(arg.get())) items.push_back(arg.get());
             if (items.empty()) { output << "0"; return; }
             Expr* key = keywordValue(call_expr, "key");
-            output << lambdaCapture() << "() { ";
+            // max(xs, key=...) is the element of xs itself (Python returns the object, not a copy);
+            // a temporary container (max([a, b], key=...)) gives a value, as it does not outlive the call
+            const bool of_existing = items.size() == 1 &&
+                (dynamic_cast<Identifier*>(items[0]) || dynamic_cast<MemberAccess*>(items[0]));
+            output << lambdaCapture() << "()" << (of_existing ? " -> decltype(auto)" : "") << " { ";
             if (items.size() == 1) {
                 output << "auto&& pycpp_c = " << listLiteralPrefix(items[0]);
                 generateExpression(items[0]);
@@ -1982,8 +2225,10 @@ void CodeGenerator::generateExpression(Expr* expr) {
             if (auto key_id = dynamic_cast<Identifier*>(key); key_id && key_id->name == "len")
                 output << "[](const auto& x) { return static_cast<int>(x.size()); }";
             else generateExpression(key);
+            useRuntime();   // pycpp::unconst
             output << "; return *std::" << function_name
-                   << "_element(pycpp_c.begin(), pycpp_c.end(), [&](const auto& a, const auto& b) { return pycpp_key(a) < pycpp_key(b); }); }()";
+                   << "_element(pycpp_c.begin(), pycpp_c.end(), [&](const auto& a, const auto& b) { "
+                      "return pycpp_key(pycpp::unconst(a)) < pycpp_key(pycpp::unconst(b)); }); }()";
             return;
         }
         else if ((function_name == "min" || function_name == "max" || function_name == "sum") &&
@@ -2276,8 +2521,10 @@ void CodeGenerator::generateExpression(Expr* expr) {
             else generateExpression(key);
             output << "; bool pycpp_rev = ";
             if (rev) generateExpression(rev); else output << "false";
+            useRuntime();   // pycpp::unconst
             output << "; std::stable_sort(tmp.begin(), tmp.end(), [&](const auto& a, const auto& b) { "
-                      "return pycpp_rev ? pycpp_key(b) < pycpp_key(a) : pycpp_key(a) < pycpp_key(b); }); return tmp; }()";
+                      "return pycpp_rev ? pycpp_key(pycpp::unconst(b)) < pycpp_key(pycpp::unconst(a)) "
+                      ": pycpp_key(pycpp::unconst(a)) < pycpp_key(pycpp::unconst(b)); }); return tmp; }()";
             return;
         }
         else if (function_name == "sorted") {
@@ -2553,6 +2800,11 @@ void CodeGenerator::generateExpression(Expr* expr) {
             if (object_id && object_id->name == "self" && current_class) {
                 output << "this";                                   // self.method(): this->method()
             }
+            else if (object_id && isLambdaParam(object_id)) {
+                useRuntime();                                       // lambda e: e.score()
+                output << "pycpp::member_of(" << object_id->name << ")";
+                arrow = false;
+            }
             else if (object_type && object_type->is_const && !arrow && isUserObject(object_id)) {
                 // v: const &Vec2 -> v.length(): PyCPP methods are not const (Python has no const);
                 // `const` promises the function does not change v's fields, which stays checked
@@ -2758,7 +3010,8 @@ void CodeGenerator::generateExpression(Expr* expr) {
         if (bin_op->op == "in" || bin_op->op == "not in") {
             useRuntime();
             output << (bin_op->op == "in" ? "pycpp::contains(" : "!pycpp::contains(");
-            if (dynamic_cast<ListLiteral*>(bin_op->right.get())) output << "std::vector";
+            if (auto in_list = dynamic_cast<ListLiteral*>(bin_op->right.get()); in_list && in_list->element_type.empty())
+                output << "std::vector";
             generateExpression(bin_op->right.get());
             output << ", ";
             generateExpression(bin_op->left.get());
@@ -2900,6 +3153,11 @@ void CodeGenerator::generateExpression(Expr* expr) {
         if (ident->name == "self" && current_class) {
             output << "(*this)";
         }
+        else if (builtin_named_globals.count(ident->name) && !module_namespace.empty() && !isLocalName(ident->name)) {
+            // a module variable named like a C library function (log, round, ...): qualified, as
+            // main() sees both through `using namespace`
+            output << module_namespace << "::" << ident->name;
+        }
         else {
             output << ident->name;
         }
@@ -2958,6 +3216,10 @@ void CodeGenerator::generateExpression(Expr* expr) {
                 // Handle 'this' directly - use -> for member access
                 output << "this->" << member_access->member;
             }
+            else if (isLambdaParam(ident)) {
+                useRuntime();   // lambda e: e.hp, whatever e is (value, *T, box[T])
+                output << "pycpp::member_of(" << ident->name << ")." << member_access->member;
+            }
             else if (isPointerExpr(ident)) {
                 // Pointer variable: obj->member
                 generateExpression(member_access->object.get());
@@ -2975,6 +3237,29 @@ void CodeGenerator::generateExpression(Expr* expr) {
             output << (isPointerExpr(member_access->object.get()) ? "->" : ".")
                    << member_access->member;
         }
+    }
+    else if (auto list_lit = dynamic_cast<ListLiteral*>(expr); list_lit && !list_lit->element_type.empty()) {
+        useRuntime();   // [box[A](), box[B]()]: moved into the vector, not copied from an initializer list
+        output << "pycpp::move_list<" << cppTypeText(list_lit->element_type) << ">(";
+        for (size_t i = 0; i < list_lit->elements.size(); ++i) {
+            if (i > 0) output << ", ";
+            generateExpression(list_lit->elements[i].get());
+        }
+        output << ")";
+    }
+    else if (auto dict_lit = dynamic_cast<DictLiteral*>(expr); dict_lit && !dict_lit->value_type.empty()) {
+        useRuntime();
+        const std::string k = cppTypeText(dict_lit->key_type), v = cppTypeText(dict_lit->value_type);
+        output << "pycpp::move_dict<" << k << ", " << v << ">(";
+        for (size_t i = 0; i < dict_lit->items.size(); ++i) {
+            if (i > 0) output << ", ";
+            output << "std::pair<" << k << ", " << v << ">(";
+            generateExpression(dict_lit->items[i].first.get());
+            output << ", ";
+            generateExpression(dict_lit->items[i].second.get());
+            output << ")";
+        }
+        output << ")";
     }
     else if (auto list_lit = dynamic_cast<ListLiteral*>(expr)) {
         output << "{";
@@ -3224,6 +3509,7 @@ void CodeGenerator::visit(VarDecl& node) {
 
 void CodeGenerator::visit(ReturnStmt& node) {
     output << getIndent() << "return";
+    if (!node.value && isVoidProgramMain(current_function)) output << " 0";   // bare return in def main():
     if (node.value) {
         output << " ";
         generateExpression(node.value.get());
@@ -3991,7 +4277,10 @@ void CodeGenerator::generateFString(FString* fs) {
     output << ")";
 }
 
-// lambda a, b: a + b  ->  [&](auto a, auto b) { return (a + b); }
+// lambda a, b: a + b  ->  [&](auto&& a, auto&& b) { return (a + b); }
+// Parameters bind to the arguments without copying them (a Python lambda cannot rebind its
+// parameters, so nothing observes the difference): sort(key=lambda e: e.hp) over a list of
+// box[Enemy] or of large objects copies nothing.
 // A lambda that is returned or stored in a member outlives the variables around it, so
 // it captures by copy instead.
 void CodeGenerator::generateLambda(Lambda* lambda) {
@@ -4000,13 +4289,16 @@ void CodeGenerator::generateLambda(Lambda* lambda) {
     else if (lambda->by_value) capture = current_class ? "[=, this]" : "[=]";
     output << capture << "(";
     pushScope();
+    const std::set<std::string> saved_params = lambda_params;
     for (size_t i = 0; i < lambda->params.size(); ++i) {
-        output << (i ? ", " : "") << "auto " << lambda->params[i];
+        output << (i ? ", " : "") << "auto&& " << lambda->params[i];
         declareVar(lambda->params[i], nullptr);
+        lambda_params.insert(lambda->params[i]);
     }
     output << ") { return ";
     generateExpression(lambda->body.get());
     output << "; }";
+    lambda_params = saved_params;
     popScope();
 }
 

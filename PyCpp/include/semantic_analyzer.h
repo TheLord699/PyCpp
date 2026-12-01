@@ -9,7 +9,10 @@
 #include <memory>
 #include <string>
 
+struct LifetimeChecker;   // lifetime_checker.cpp
+
 class SemanticAnalyzer : public ASTVisitor {
+    friend struct LifetimeChecker;
 private:
     struct Symbol {
         std::string name;
@@ -27,6 +30,7 @@ private:
         std::string return_type;
         bool has_return;
         std::vector<std::pair<std::string, std::string>> parameters;
+        std::string passing;      // per parameter: 'v' by value, 'r' &T, 'c' const &T, 'p' *T
         size_t required = 0;      // [fix2] parameters without a default value
         bool generic = false;
         bool kwvariadic = false;   /* fix.py3:kw-header */ // last parameter is **kwargs
@@ -74,6 +78,22 @@ private:
     void registerClassMembers(ClassDef* cls);
     void registerMethods(ClassSymbol& sym, std::vector<std::unique_ptr<FunctionDef>>& methods);
     std::string enumNamed(Expr* expr);
+    std::string smartPointee(const std::string& type);
+    bool isBuiltinNamed(const std::string& name);
+    static char passingOf(Type* type);
+    bool isMoveOnly(const std::string& type, int depth = 0);
+    bool runsCleanup(const std::string& type, int depth = 0);
+    std::string whyMoveOnly(const std::string& type, int depth = 0);
+    void checkNotCopied(Expr* value, const std::string& type, const std::string& where);
+    void lendIfSmart(std::unique_ptr<Expr>& value, const std::string& target, char passing);
+    void checkAliasing(CallExpr* call, const FunctionSymbol& fs, Expr* receiver);
+    FunctionDef* current_def = nullptr;
+    void checkLifetimes(FunctionDef* func);
+public:
+    static bool& borrowCheck();           // --borrow-check / `# pycpp: borrow-check`: strict ownership rules
+private:   // the function being analysed (for parameter passing modes)
+    std::string objectTypeForMember(std::string type);
+    void borrowIfSmart(std::unique_ptr<Expr>& value, const std::string& target);
     std::string operatorResultType(const std::string& op, const std::string& left, const std::string& right);
 
     // Scope management

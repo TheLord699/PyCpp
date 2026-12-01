@@ -1,0 +1,11 @@
+# expect-exit: 1
+# expect-stderr: error[E0124]: mem.free cannot free a box[Enemy]
+# expect-stderr: assign None to it
+class Enemy:
+    def __init__(self, hp: int):
+        self.hp = hp
+
+def main() -> int:
+    b = box[Enemy](3)
+    mem.free(b)
+    return 0

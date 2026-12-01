@@ -1,9 +1,9 @@
 # expect-exit: 0
-# expect-stdout: a 1 A
 # expect-stdout: b 2 B
-# expect-stdout: aa ab ba bb
-# expect-stdout: 3 ['a', 'b']
-# `for k in d` and `[k for k in d]` give the keys of a dict (in key order: dicts are std::map).
+# expect-stdout: a 1 A
+# expect-stdout: bb ba ab aa
+# expect-stdout: 3 ['b', 'a']
+# `for k in d` and `[k for k in d]` give the keys of a dict (in insertion order, as in Python).
 def main() -> int:
     d = {"b": 2, "a": 1}
     total = 0

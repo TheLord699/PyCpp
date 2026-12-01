@@ -38,6 +38,7 @@ struct BuildRequest {
     bool optimize = false;
     unsigned jobs = 1;       // compiler processes run at the same time (g++/clang++)
     std::string pch;         // precompiled runtime (see pchArgument); empty: none
+    bool debug = false;      // debug information for a debugger (-g / /Z7 + /DEBUG)
 };
 
 class CompilerBackend {
@@ -70,7 +71,7 @@ public:
     // Commands of an incremental build (pure, for tests and --verbose). `pch` is the
     // value returned by pchArgument(), or empty to compile without a precompiled header.
     static std::string buildObjectCommand(CompilerKind kind, const std::string& cppFile, const std::string& objFile,
-        const std::string& includeDir, bool optimize, const std::string& pch = "");
+        const std::string& includeDir, bool optimize, const std::string& pch = "", bool debug = false);
 
     // ---- precompiled runtime header (g++ and clang++; MSVC builds without one) ----
     static bool supportsPch(CompilerKind kind);
@@ -78,7 +79,7 @@ public:
     static std::string pchFileName(CompilerKind kind, const std::string& header);
     // Command that precompiles `header` into `output` with the flags of an object build.
     static std::string buildPchCommand(CompilerKind kind, const std::string& header,
-        const std::string& output, bool optimize);
+        const std::string& output, bool optimize, bool debug = false);
     // What buildObjectCommand needs to use a precompiled `header`: g++ finds <header>.gch
     // next to a force-included header; clang++ is given the .pch file itself.
     static std::string pchArgument(CompilerKind kind, const std::string& header);
@@ -87,8 +88,12 @@ public:
     static std::string versionText(CompilerKind kind);
     // Run a command, collecting its output; returns its exit code (-1: could not start).
     static int runCapture(const std::string& command, std::vector<std::string>& output);
+    // Run a command attached to this terminal (a debugger); returns its exit code.
+    static int runInteractive(const std::string& command);
+    // `path` quoted for this platform's shell.
+    static std::string quote(const std::string& path);
     static std::string buildLinkCommand(CompilerKind kind, const std::vector<std::string>& objFiles,
-        const std::string& exeFile, const std::string& linkerFlags);
+        const std::string& exeFile, const std::string& linkerFlags, bool debug = false);
     static std::string objectExtension(CompilerKind kind);   // ".o" or ".obj"
 
     // Linker arguments for `link` entries: "m" -> -lm (m.lib for MSVC), "framework:Cocoa"

@@ -40,6 +40,8 @@ private:
         std::unordered_map<std::string, Symbol> attributes;
         std::unordered_map<std::string, FunctionSymbol> methods;
         bool is_struct = false;  // ADD THIS LINE - distinguishes structs from classes
+        bool is_enum = false;
+        std::vector<std::string> enum_members;
     };
 
     struct AttributeSymbol {
@@ -70,6 +72,9 @@ private:
     static std::unordered_map<std::string, ClassSymbol>& exportedClasses();
     static std::unordered_map<std::string, FunctionSymbol>& exportedFunctions();
     void registerClassMembers(ClassDef* cls);
+    void registerMethods(ClassSymbol& sym, std::vector<std::unique_ptr<FunctionDef>>& methods);
+    std::string enumNamed(Expr* expr);
+    std::string operatorResultType(const std::string& op, const std::string& left, const std::string& right);
 
     // Scope management
     void enterScope();

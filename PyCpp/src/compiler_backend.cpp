@@ -278,16 +278,18 @@ std::string CompilerBackend::objectExtension(CompilerKind kind) {
 }
 
 std::string CompilerBackend::buildObjectCommand(CompilerKind kind, const std::string& cppFile,
-    const std::string& objFile, const std::string& includeDir, bool optimize, const std::string& pch) {
+    const std::string& objFile, const std::string& includeDir, bool optimize, const std::string& pch, bool debug) {
     if (resolve(kind) == CompilerKind::Msvc) {
+        // /Z7 keeps the debug information in each .obj (no shared .pdb for parallel jobs to fight over)
         return std::string("cl /c /EHsc /std:c++") + kCppStandard + " " + quoteArgWindows(cppFile) +
-               " /Fo" + quoteArgWindows(objFile) + (optimize ? " /O2" : "") + " /nologo";
+               " /Fo" + quoteArgWindows(objFile) + (optimize ? " /O2" : "") + (debug ? " /Z7 /Od" : "") + " /nologo";
     }
     const bool clang = resolve(kind) == CompilerKind::Clang;
     std::string command = std::string(clang ? "clang++ -std=c++" : "g++ -std=c++") +
                           kCppStandard + " -c " + quoteArg(cppFile) + " -o " + quoteArg(objFile) +
                           " -iquote " + quoteArg(includeDir);
     if (optimize) command += " -O2";
+    if (debug) command += optimize ? " -g" : " -g -O0";
     // The runtime's include guard turns the generated `#include "pycpp_runtime.h"` into a no-op
     // (-Winvalid-pch: g++ silently ignores a .gch it cannot use; the driver watches for this)
     if (!pch.empty()) command += (clang ? " -include-pch " : " -Winvalid-pch -include ") + quoteArg(pch);
@@ -318,12 +320,13 @@ std::string CompilerBackend::pchFileName(CompilerKind kind, const std::string& h
 }
 
 std::string CompilerBackend::buildPchCommand(CompilerKind kind, const std::string& header,
-    const std::string& output, bool optimize) {
+    const std::string& output, bool optimize, bool debug) {
     // Same language flags as buildObjectCommand: a precompiled header is only used by
     // compilations with matching options.
     std::string command = std::string(resolve(kind) == CompilerKind::Clang ? "clang++ -std=c++" : "g++ -std=c++") +
                           kCppStandard + " -x c++-header " + quoteArg(header) + " -o " + quoteArg(output);
     if (optimize) command += " -O2";
+    if (debug) command += optimize ? " -g" : " -g -O0";
     return command;
 }
 
@@ -333,6 +336,14 @@ std::string CompilerBackend::pchArgument(CompilerKind kind, const std::string& h
 
 int CompilerBackend::runCapture(const std::string& command, std::vector<std::string>& output) {
     return runCommand(command + " 2>&1", [&](const std::string& line) { output.push_back(line); });
+}
+
+int CompilerBackend::runInteractive(const std::string& command) {
+    return exitCodeFromStatus(std::system(command.c_str()));
+}
+
+std::string CompilerBackend::quote(const std::string& path) {
+    return quoteArg(path);
 }
 
 std::string CompilerBackend::versionText(CompilerKind kind) {
@@ -345,19 +356,21 @@ std::string CompilerBackend::versionText(CompilerKind kind) {
 }
 
 std::string CompilerBackend::buildLinkCommand(CompilerKind kind, const std::vector<std::string>& objFiles,
-    const std::string& exeFile, const std::string& linkerFlags) {
+    const std::string& exeFile, const std::string& linkerFlags, bool debug) {
     std::string command;
     if (resolve(kind) == CompilerKind::Msvc) {
         command = "cl /nologo";
         for (const auto& obj : objFiles) command += " " + quoteArgWindows(obj);
         command += " /Fe" + quoteArgWindows(exeFile);
         if (!linkerFlags.empty()) command += " " + linkerFlags;
+        if (debug) command += " /link /DEBUG";   // writes the .pdb a debugger reads
         return command;
     }
     command = resolve(kind) == CompilerKind::Clang ? "clang++" : "g++";
     for (const auto& obj : objFiles) command += " " + quoteArg(obj);
     command += " -o " + quoteArg(exeFile);
     if (!linkerFlags.empty()) command += " " + linkerFlags;
+    if (debug) command += " -g";
     return command;
 }
 
@@ -372,7 +385,7 @@ bool CompilerBackend::build(CompilerKind kind, const BuildRequest& request, bool
 
     std::vector<std::string> objects;
     for (const auto& unit : request.units) objects.push_back(unit.objFile);
-    const std::string link = buildLinkCommand(kind, objects, request.exeFile, request.linkerFlags);
+    const std::string link = buildLinkCommand(kind, objects, request.exeFile, request.linkerFlags, request.debug);
 
     if (resolved == CompilerKind::Msvc) {
         // One batch: set up Visual Studio once, compile every stale unit in a single
@@ -440,7 +453,7 @@ bool CompilerBackend::build(CompilerKind kind, const BuildRequest& request, bool
             }
             const BuildUnit& unit = request.units[index];
             const std::string command = buildObjectCommand(kind, unit.cppFile, unit.objFile, request.includeDir,
-                                                           request.optimize, request.pch);
+                                                           request.optimize, request.pch, request.debug);
             if (verbose) logs[index].push_back("Executing: " + command);
             codes[index] = runCommand(command + " 2>&1", [&](const std::string& line) { logs[index].push_back(line); });
         }

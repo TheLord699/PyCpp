@@ -1,0 +1,33 @@
+# expect-exit: 0
+# expect-stdout: 5 15 True False 6 6 True
+# expect-stdout: 5.0 7.0
+# Operators on a class (c += 4 from __add__), `return self` and `&self`, and a struct with
+# methods and operators imported from another module.
+from lib.vec2_ops import Vec2
+
+class Counter:
+    def __init__(self, n: int):
+        self.n: int = n
+
+    def __add__(self, k: int) -> Counter:
+        return Counter(self.n + k)
+
+    def __lt__(self, o: Counter) -> bool:
+        return self.n < o.n
+
+    def bump(self) -> Counter:
+        self.n += 1
+        return self
+
+    def me(self) -> *Counter:
+        return &self
+
+def main() -> int:
+    c = Counter(1)
+    c += 4
+    d = c + 10
+    p = c.me()
+    print(c.n, d.n, c < d, d < c, c.bump().n, p.n, p == &c)
+    v = Vec2(1.0, 1.0) + Vec2(2.0, 3.0).scaled(2.0)
+    print(v.x, v.y)
+    return 0

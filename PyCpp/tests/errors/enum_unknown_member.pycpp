@@ -1,0 +1,11 @@
+# expect-exit: 1
+# expect-stderr: error[E0112]: the enum 'Color' has no member 'GREN'
+# expect-stderr: did you mean 'Color.GREEN'?
+enum Color:
+    RED
+    GREEN
+
+def main() -> int:
+    c = Color.GREN
+    print(c)
+    return 0

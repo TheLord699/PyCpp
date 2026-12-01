@@ -1,0 +1,9 @@
+struct Vec2:
+    x: float = 0.0
+    y: float = 0.0
+
+    def __add__(self, o: Vec2) -> Vec2:
+        return Vec2(self.x + o.x, self.y + o.y)
+
+    def scaled(self, k: float) -> Vec2:
+        return Vec2(self.x * k, self.y * k)

@@ -334,6 +334,20 @@ bool SemanticAnalyzer::typesAreCompatible(const std::string& type1, const std::s
         return true;
     }
 
+    // dict[K, V] and set[T]: compare the type arguments, so an empty `{}` / `set()`
+    // ("std::map<auto,auto>") fits any declared dict
+    for (const char* generic : { "std::map<", "std::set<" }) {
+        const std::string g = generic;
+        if (type1.rfind(g, 0) == 0 && type2.rfind(g, 0) == 0 && type1.back() == '>' && type2.back() == '>') {
+            const auto a = splitTypeArgs(type1);
+            const auto b = splitTypeArgs(type2);
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i)
+                if (!typesAreCompatible(a[i], b[i])) return false;
+            return true;
+        }
+    }
+
     // None converts to any pointer type
     if ((type1 == "None" && !type2.empty() && type2.back() == '*') ||
         (type2 == "None" && !type1.empty() && type1.back() == '*')) return true;
@@ -450,6 +464,8 @@ std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
                 if (member_access->member == "free") return "void";
             }
         }
+        if (const std::string en = enumNamed(member_access->object.get()); !en.empty())
+            return en;                                                      // Direction.UP is a Direction
         std::string object_type = getExpressionType(member_access->object.get());
         if (!object_type.empty() && object_type.back() == '*') object_type.pop_back();   // p.x through a pointer
         if (const Symbol* attr = findAttribute(object_type, member_access->member)) return attr->type;
@@ -517,6 +533,12 @@ std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
     }
     else if (dynamic_cast<ChainedComparison*>(expr)) {
         return "bool";
+    }
+    else if (auto bin_op = dynamic_cast<BinaryOp*>(expr); bin_op && !operatorResultType(
+                 bin_op->op, getExpressionType(bin_op->left.get()), getExpressionType(bin_op->right.get())).empty()) {
+        // a + b on a class or struct that defines __add__ (or b.__radd__): that method's result
+        return operatorResultType(bin_op->op, getExpressionType(bin_op->left.get()),
+                                  getExpressionType(bin_op->right.get()));
     }
     else if (auto bin_op = dynamic_cast<BinaryOp*>(expr)) {
         static const std::unordered_set<std::string> bool_ops = {
@@ -756,7 +778,22 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
             return;
         }
 
+        if (const std::string en = enumNamed(member_access->object.get()); !en.empty()) {
+            const auto& members = classes[en].enum_members;
+            if (std::find(members.begin(), members.end(), member_access->member) == members.end()) {
+                const std::string guess = pycpp::closestMatch(member_access->member, members);
+                errorAt("E0112", "the enum '" + en + "' has no member '" + member_access->member + "'", member_access,
+                        guess.empty() ? "its members are listed in `enum " + en + ":`" : "did you mean '" + en + "." + guess + "'?");
+            }
+            return;
+        }
+
         analyzeExpression(member_access->object.get());
+
+        if (member_access->member == "name" || member_access->member == "value") {   // d.name, d.value
+            const ClassSymbol* c = classOf(getExpressionType(member_access->object.get()));
+            if (c && c->is_enum) member_access->enum_property = true;
+        }
 
         // self.member inside a class
         if (auto ident = dynamic_cast<Identifier*>(member_access->object.get())) {
@@ -883,6 +920,7 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                 bin_op->seq_type = left_list ? left_type : "std::string";
             }
             if (!typesAreCompatible(left_type, right_type) && bin_op->seq_op.empty() &&
+                operatorResultType(bin_op->op, left_type, right_type).empty() &&
                 !(bin_op->op == "+=" && left_list)) {
                 warningAt("W0005", "mismatched types in '" + bin_op->op + "': " + friendlyType(left_type) +
                           " and " + friendlyType(right_type), bin_op);
@@ -948,6 +986,7 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                 bin_op->seq_type = right_list ? (usable(right_type) ? right_type : "") : "std::string";
             }
             if (!typesAreCompatible(left_type, right_type) && bin_op->seq_op.empty() &&
+                operatorResultType(bin_op->op, left_type, right_type).empty() &&
                 bin_op->op != "in" && bin_op->op != "not in" && bin_op->op != "is" && bin_op->op != "is not") {
                 warningAt("W0005", "mismatched types in '" + bin_op->op + "': " + friendlyType(left_type) +
                           " and " + friendlyType(right_type), bin_op);
@@ -1114,7 +1153,8 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                                    static_cast<int>(callee->name.size()));
             }
             else if ((!bound || bound->type == "class" || bound->type == "imported_symbol") &&
-                     classes.count(callee->name) && !classes[callee->name].is_struct) {
+                     classes.count(callee->name) && !classes[callee->name].is_struct &&
+                     !classes[callee->name].is_enum) {
                 // Constructor: Player("Ann", 3) is checked against Player.__init__
                 const FunctionSymbol* init = findMethod(callee->name, "__init__");
                 if (init) {
@@ -1249,6 +1289,17 @@ void SemanticAnalyzer::analyzeProgram(Program* program) {
             addSymbol(cls->name, "class", true, cls->line, cls->column + 6);
             pycpp::debugLog() << "Registered and added to symbol table class: " << cls->name << std::endl;
         }
+        else if (auto en = dynamic_cast<EnumDef*>(stmt.get())) {
+            // enum Direction: a type whose values are Direction.UP, ...; d.name is "UP", d.value 0
+            ClassSymbol sym;
+            sym.name = en->name;
+            sym.is_enum = true;
+            sym.enum_members = en->members;
+            sym.attributes["name"] = { "name", "std::string", true, 0 };
+            sym.attributes["value"] = { "value", "int", true, 0 };
+            classes[en->name] = sym;
+            addSymbol(en->name, "class", true, en->line, en->column + 5);
+        }
         else if (auto struc = dynamic_cast<StructDef*>(stmt.get())) {
             ClassSymbol cls_sym;
             cls_sym.name = struc->name;
@@ -1256,6 +1307,8 @@ void SemanticAnalyzer::analyzeProgram(Program* program) {
 
             // === FIX: Add struct to global symbol table ===
             addSymbol(struc->name, "class", true, struc->line, struc->column + 7);
+            classes[struc->name].is_struct = true;
+            registerMethods(classes[struc->name], struc->methods);
             pycpp::debugLog() << "Registered and added to symbol table struct: " << struc->name << std::endl;
         }
         else if (auto import = dynamic_cast<ImportStmt*>(stmt.get())) {
@@ -1295,6 +1348,7 @@ void SemanticAnalyzer::analyzeProgram(Program* program) {
             }
             if (auto c = dynamic_cast<ClassDef*>(stmt.get())) name = c->name;
             else if (auto st = dynamic_cast<StructDef*>(stmt.get())) name = st->name;
+            else if (auto en = dynamic_cast<EnumDef*>(stmt.get())) name = en->name;
             if (!name.empty() && classes.count(name)) exportedClasses()[module_stem + "::" + name] = classes[name];
         }
     }
@@ -1828,6 +1882,52 @@ void SemanticAnalyzer::analyzeStruct(StructDef* struc) {
             analyzeExpression(field->value.get());
         }
     }
+
+    // Methods: `self` is the struct, as in a class
+    ClassSymbol* previous = current_class;
+    current_class = &classes[struc->name];
+    for (auto& method : struc->methods) analyzeFunction(method.get());
+    current_class = previous;
+}
+
+// The enum a name refers to (Direction in Direction.UP), or "" when it is not an enum
+std::string SemanticAnalyzer::enumNamed(Expr* expr) {
+    auto id = dynamic_cast<Identifier*>(expr);
+    if (!id) return "";
+    auto it = classes.find(id->name);
+    if (it == classes.end() || !it->second.is_enum) return "";
+    const Symbol* bound = findSymbol(id->name);
+    return (!bound || bound->type == "class" || bound->type == "imported_symbol") ? id->name : "";
+}
+
+// Python operator -> the methods that implement it on a user type
+static const char* dunderFor(const std::string& op) {
+    static const std::map<std::string, const char*> names = {
+        {"+", "__add__"}, {"-", "__sub__"}, {"*", "__mul__"}, {"/", "__truediv__"}, {"//", "__floordiv__"},
+        {"%", "__mod__"}, {"**", "__pow__"}, {"==", "__eq__"}, {"!=", "__ne__"}, {"<", "__lt__"},
+        {"<=", "__le__"}, {">", "__gt__"}, {">=", "__ge__"}, {"&", "__and__"}, {"|", "__or__"},
+        {"^", "__xor__"}, {"+=", "__iadd__"}, {"-=", "__isub__"}, {"*=", "__imul__"}, {"/=", "__itruediv__"} };
+    auto it = names.find(op);
+    return it == names.end() ? nullptr : it->second;
+}
+
+// Result type of `left op right` when a class or struct implements the operator itself
+// ("" when it does not): left.__op__(right), or right.__rop__(left).
+std::string SemanticAnalyzer::operatorResultType(const std::string& op, const std::string& left,
+                                                 const std::string& right) {
+    const char* dunder = dunderFor(op);
+    if (!dunder) return "";
+    if (classOf(left)) {
+        if (const FunctionSymbol* m = findMethod(left, dunder)) return m->return_type;
+        // a += b falls back to a = a + b
+        if (op.size() == 2 && op[1] == '=' && op != "==" && op != "<=" && op != ">=" && op != "!=")
+            if (const FunctionSymbol* m = findMethod(left, dunderFor(op.substr(0, 1)))) return m->return_type;
+    }
+    if (classOf(right)) {
+        std::string reflected = std::string("__r") + (dunder + 2);   // __radd__
+        if (const FunctionSymbol* m = findMethod(right, reflected)) return m->return_type;
+    }
+    return "";
 }
 
 // FIXED: Enhanced assignment target validation
@@ -1898,7 +1998,10 @@ void SemanticAnalyzer::analyzeForStmt(ForStmt* for_stmt) {
     // (for p in players: p.update() is then checked like any other call).
     const std::string iter_type = getExpressionType(for_stmt->iterable.get());
     enterScope();
-    if (for_stmt->var_names.size() <= 1 && startsWith(iter_type, "std::map<")) {
+    if (const std::string en = enumNamed(for_stmt->iterable.get()); !en.empty() && for_stmt->var_names.size() <= 1) {
+        addSymbol(for_stmt->var_name, en, true);   // for d in Direction
+    }
+    else if (for_stmt->var_names.size() <= 1 && startsWith(iter_type, "std::map<")) {
         for_stmt->over_dict_keys = true;   // iterating a dict gives its keys, as in Python
         addSymbol(for_stmt->var_name, mapTypes(iter_type).first, true);
     }
@@ -2273,7 +2376,20 @@ void SemanticAnalyzer::resetModuleExports() {
 // calls can be checked wherever they appear in the file.
 void SemanticAnalyzer::registerClassMembers(ClassDef* cls) {
     ClassSymbol& sym = classes[cls->name];
-    for (auto& method : cls->methods) {
+    registerMethods(sym, cls->methods);
+    for (auto& attr : cls->attributes) {
+        std::string n = attr->var_name;
+        if (n.rfind("self.", 0) == 0) n = n.substr(5);
+        if (!sym.attributes.count(n))
+            sym.attributes[n] = { n, typeToString(attr->type.get()), attr->value != nullptr, 0 };
+    }
+    for (auto& method : cls->methods)
+        if (method->name == "__init__") extractMembersFromConstructor(method.get(), cls);
+}
+
+// Signatures of the methods of a class or struct, so calls can be checked before bodies are
+void SemanticAnalyzer::registerMethods(ClassSymbol& sym, std::vector<std::unique_ptr<FunctionDef>>& methods) {
+    for (auto& method : methods) {
         FunctionSymbol m;
         m.name = method->name;
         m.return_type = typeToString(method->return_type.get());
@@ -2289,14 +2405,6 @@ void SemanticAnalyzer::registerClassMembers(ClassDef* cls) {
         }
         sym.methods[method->name] = m;
     }
-    for (auto& attr : cls->attributes) {
-        std::string n = attr->var_name;
-        if (n.rfind("self.", 0) == 0) n = n.substr(5);
-        if (!sym.attributes.count(n))
-            sym.attributes[n] = { n, typeToString(attr->type.get()), attr->value != nullptr, 0 };
-    }
-    for (auto& method : cls->methods)
-        if (method->name == "__init__") extractMembersFromConstructor(method.get(), cls);
 }
 
 bool SemanticAnalyzer::isSubclassOf(const std::string& derived, const std::string& base) {
@@ -2648,7 +2756,7 @@ void SemanticAnalyzer::checkMethodCall(CallExpr* call, MemberAccess* member) {
     if (!object_type.empty() && object_type.back() == '*') object_type.pop_back();
     const std::string& name = member->member;
 
-    if (const ClassSymbol* cls = classOf(object_type); cls && !cls->is_struct) {
+    if (const ClassSymbol* cls = classOf(object_type); cls && (!cls->is_struct || !cls->methods.empty())) {
         if (const FunctionSymbol* m = findMethod(object_type, name)) {
             if (!m->generic)
                 checkCallArguments(call, "method '" + object_type + "." + name + "'", *m,

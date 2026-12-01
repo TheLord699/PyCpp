@@ -160,7 +160,8 @@ If the selected compiler cannot be found, PyCPP reports an error rather than sil
 - Templates and compile-time evaluation.
 - Python-like imports and modules.
 - Flexible function argument passing.
-- Native classes, structs, and inheritance.
+- Native classes, structs (with methods and operators), enums, and inheritance.
+- Debugging at the PyCPP source level with gdb, lldb or Visual Studio (`pycpp debug`).
 - Fast rebuilds: a precompiled runtime header and a per-module object cache.
 
 # **2. Syntax**
@@ -190,6 +191,8 @@ Supported syntax:
 - Python methods of `str`, `list`, `dict` and `set` (`s.upper()`, `line.split(",")`, `"-".join(words)`, `xs.pop()`, `d.get(k, 0)`, ...), see [Collections](#9-collections).
 - `super()`: `super().__init__(...)` (as the first statement of `__init__`) and `super().method(...)`, see [Classes](#7-classes-and-object-oriented-programming).
 - `yield`, `async`/`await`, `global`, `nonlocal`, the walrus operator `:=` and decorators (`@staticmethod`) are not supported; the error message suggests the PyCPP alternative where there is one (a list instead of a generator, ...).
+- `struct` methods and operators from special methods (`__add__`, `__eq__`, `__getitem__`, ...), on structs and classes: see [Structs](#8-structs).
+- `enum` types: see [Enums](#81-enums).
 - Slicing: `xs[1:3]`, `xs[-2:]`, `s[::-1]`, `xs[::2]` on lists and strings, with Python's rules for negative, missing and out-of-range bounds. Slice assignment `xs[1:3] = [7, 8, 9]` can grow or shrink a list; an extended slice (`xs[::2] = ...`) needs exactly as many values. A step of 0 raises `ValueError`. See [Slicing](#slicing).
 - `del xs[i]`, `del xs[1:3]`, `del d[key]` (several targets: `del d["a"], d["b"]`). A missing key raises `KeyError`, an index out of range `IndexError`.
 - Chained comparisons: `0 <= i < n`, `a < b <= c`. As in Python, each operand is evaluated once and evaluation stops at the first comparison that is false.
@@ -243,7 +246,9 @@ The compiler automatically handles C++ syntax generation.
 
 Besides Python's keywords, these words are reserved and cannot be used as variable, parameter or function names: `struct`, `use`, `template`, `typename`, `constexpr`, `unsafe`, `defer`, `match`, `case`, `void`, `auto`, `char`, `double`, `string`, `vector`, `array`, `NoneType`, `exec`, `eval`, `compile`, and the type names `int`, `float`, `bool`, `str`, `list`, `dict`, `set`, `tuple`, `i32`, `i64`, `f32`, `f64`.
 
-Names of built-in functions (`len`, `max`, `log`, `read`, `format`, `id`, ...) are **not** reserved: they can be used for variables, parameters, functions and methods.
+Names of built-in functions (`len`, `max`, `log`, `read`, `format`, `id`, ...) are **not** reserved: they can be used for variables, parameters, functions and methods. `enum` and `link` are only keywords where they start an enum or a link line.
+
+Avoid naming a variable after a C++ keyword that is not reserved above (`new`, `delete`, `default`, `switch`, `union`, `this`, `register`, ...): PyCPP does not rename it yet, so the generated C++ does not compile.
 
 # **3. Type System**
 
@@ -271,10 +276,12 @@ Supported types:
 
 `float` is a 32-bit C++ `float`, and a float literal assigned without a type (`ratio = 0.5`) makes a `float`. Use `double` (or `f64`) when you need Python's 64-bit precision: `ratio: double = 0.1`.
 
+`int` is a 32-bit C++ `int`, unlike Python's unlimited integers. A result above about 2.1 billion overflows, and in C++ that is undefined behaviour: in an optimised build it can even turn a loop into an endless one. Use `i64` for large values (`total: i64 = 0`, `k: i64 = i * 7919`).
+
 Additional types:
 
 - `list[T]` — `std::vector<T>`.
-- `dict[K, V]` — `std::map<K, V>`.
+- `dict[K, V]` — `pycpp::dict<K, V>` (a hash map that keeps insertion order; see [Collections](#9-collections)).
 - `set[T]` — `std::set<T>`.
 - `tuple[A, B, ...]` — `std::tuple<A, B, ...>`.
 - `*T` — pointer to T.
@@ -707,27 +714,88 @@ Notes:
 
 # **8. Structs**
 
-Structs provide lightweight data-only containers.
+Structs are lightweight value types: fields filled in order, plus methods and operators. They are a good fit for game maths (vectors, rectangles, colours).
 
 ```python
-struct Vector2:
-    x: float
-    y: float
+struct Vec2:
+    x: float = 0.0
+    y: float = 0.0
+
+    def __add__(self, o: Vec2) -> Vec2:
+        return Vec2(self.x + o.x, self.y + o.y)
+
+    def __mul__(self, k: float) -> Vec2:
+        return Vec2(self.x * k, self.y * k)
+
+    def __rmul__(self, k: float) -> Vec2:      # 2.0 * v
+        return Vec2(self.x * k, self.y * k)
+
+    def length_sq(self) -> float:
+        return self.x * self.x + self.y * self.y
 
 def main() -> int:
-    position: Vector2 = Vector2(10.0, 20.0)
-    print(position.x)
+    pos = Vec2(1.0, 2.0)
+    vel = Vec2(0.5, -1.0)
+    pos += vel * 2.0                           # += comes from __add__
+    print(pos.x, pos.y, (2.0 * vel).length_sq())
     return 0
 ```
 
-Structs compile to native C++ structs.
+Structs compile to native C++ structs (aggregates: `Vec2(1.0, 2.0)` fills the fields in order, `Vec2()` uses the defaults).
 
 Features:
 
-- Public members.
-- Typed fields.
-- Optional default values.
-- No methods or inheritance.
+- Public, typed fields with optional default values.
+- Methods (`self` works as in a class). A struct has no `__init__`; use a class when you need a constructor.
+- Operators from special methods, as described in [Operators](#operators); they work the same way on classes.
+- No inheritance.
+
+### Operators
+
+A class or struct implements Python's operators with special methods, and PyCPP turns each into a C++ operator:
+
+| Method | Gives |
+| --- | --- |
+| `__add__` `__sub__` `__mul__` `__truediv__` `__floordiv__` `__mod__` `__pow__` | `a + b`, `a - b`, `a * b`, `a / b`, `a // b`, `a % b`, `a ** b` |
+| `__radd__`, `__rmul__`, ... | the reflected form, `2.0 * v` (when the left operand is another type) |
+| `__iadd__`, `__isub__`, ... | `a += b`; without one, `a += b` is `a = a + b` when `+` returns the same type |
+| `__eq__` `__ne__` `__lt__` `__le__` `__gt__` `__ge__` | comparisons (`!=` also follows from `__eq__`) |
+| `__neg__` `__pos__` `__invert__` | `-a`, `+a`, `~a` |
+| `__and__` `__or__` `__xor__` | `a & b`, `a \| b`, `a ^ b` |
+| `__getitem__` / `__setitem__` | `a[i]` and `a[i] = v` (also `a[i] += v`) |
+| `__len__`, `__contains__`, `__bool__`, `__call__` | `len(a)`, `x in a`, `if a:`, `a(...)` |
+| `__hash__` (with `__eq__`) | using the object as a dict key |
+| `__str__` | `print(a)`, `str(a)`, f-strings |
+
+The result type is the method's return type, so `def __mul__(self, o: Vec2) -> float` (a dot product) makes `v * w` a `float`.
+
+Methods may be called on a `const &T` parameter (`def speed(v: const &Vec2)` can call `v.length_sq()`); assigning to its fields is still an error.
+
+`self` used as a value (`return self`, `other.merge(self)`) is the object itself; `&self` is a pointer to it.
+
+# **8.1 Enums**
+
+```python
+enum State:
+    MENU = 1
+    PLAYING
+    PAUSED
+
+def main() -> int:
+    state = State.MENU
+    match state:
+        case State.MENU:
+            state = State.PLAYING
+        case _:
+            pass
+    print(state, state.name, state.value)      # State.PLAYING PLAYING 2
+    for s in State:
+        print(s)
+    print(State(3))                            # State.PAUSED; State(9) raises ValueError
+    return 0
+```
+
+A member without a value follows the previous one, and the first is 0 when it has no value (as in C++). Two members with the same value are aliases, as in Python. Enums compile to C++ `enum class`es: comparisons, `match`, dict keys and `int(state)` work, and an enum can be imported from another module like a class.
 
 # **9. Collections**
 
@@ -736,12 +804,12 @@ PyCPP integrates directly with the C++ STL.
 | PyCPP       | C++              |
 | ----------- | ---------------- |
 | `list[T]`   | `std::vector<T>` |
-| `dict[K,V]` | `std::map<K,V>`  |
+| `dict[K,V]` | `pycpp::dict<K,V>` |
 | `set[T]`    | `std::set<T>`    |
 | `tuple[A,B]`| `std::tuple<A,B>`|
 | `str`       | `std::string`    |
 
-A `dict` is a `std::map`, so it iterates (and prints) in **sorted key order**, not in insertion order as in Python. A `set` is likewise sorted.
+A `dict` behaves like Python's: it iterates, prints and lists `keys()` / `items()` in **insertion order** (assigning to an existing key keeps its place; deleting and re-adding moves it to the end), `==` ignores order, and a repeated key in a literal keeps the last value. It is a hash map, so lookups take constant time (about 4x faster than the `std::map` used before, on a 2.3-million-operation benchmark). Keys can be numbers, strings, enums, tuples of those (`dict[tuple[int, int], str]` for grid coordinates), or classes and structs with `__hash__` and `__eq__`. A `set` is a `std::set` and iterates in sorted order.
 
 Example:
 
@@ -1011,6 +1079,7 @@ error: could not compile due to 1 error
 | `-v`, `--verbose` | Show the compiler's progress, the exact compile command, and the lexer/parser/analyzer trace. |
 | `-o <name>`     | Base name of the output (default: the input file's name without `.pycpp`). |
 | `-b`, `--build` | Build an optimised (`-O2` / `/O2`) executable next to the source file instead of running it. |
+| `-g`, `--debug` | Build with debug information (see [Debugging](#155-debugging)); `pycpp debug file.pycpp` also opens the debugger. |
 | `--compiler <c>` | C++ compiler for the generated code: `gcc`, `clang`, `msvc` or `auto` (see 15.1). |
 | `--linker-flags "<flags>"` | Extra flags for the linker, e.g. `--linker-flags "-L./libs"`. Optional: libraries are named in the source with `link "name"` (see [Linking libraries](#linking-libraries)). |
 | `--no-auto-link` | Don't link the libraries that well-known headers such as `<raylib.h>` bring with them. |
@@ -1037,6 +1106,7 @@ Environment variables:
 | `PYCPP_CACHE_DIR` | Where the precompiled runtime header is kept (default: `%LOCALAPPDATA%\pycpp`, `~/Library/Caches/pycpp`, or `$XDG_CACHE_HOME/pycpp` / `~/.cache/pycpp`). |
 | `PYCPP_NO_PCH=1` | Same as `--no-pch`. |
 | `PYCPP_VCVARS` | Path of `vcvars64.bat`, when Visual Studio is installed somewhere PyCPP does not look. |
+| `PYCPP_DEBUGGER` | The debugger `pycpp debug` starts (default: gdb, lldb or Visual Studio, by compiler). |
 
 ### **15.3 Incremental and parallel builds**
 
@@ -1057,7 +1127,26 @@ With GCC and Clang, PyCPP now precompiles that header once, the first time it is
 
 The cache looks after itself: only the eight most recently used precompiled headers are kept (each is 50-100 MB); a precompiled header that the compiler rejects (for example after a compiler update) is deleted and the build is retried without it, so a stale cache can slow one build down but never break it. Delete the directory to reclaim the space, or use `--no-pch` / `PYCPP_NO_PCH=1` to build without it. MSVC builds don't use a precompiled header.
 
-### **15.5 Editor integration**
+### **15.5 Debugging**
+
+```text
+pycpp debug game.pycpp          build with debug information, then open it in a debugger
+pycpp game.pycpp -g             run a debug build (or -b -g for an optimised one with debug information)
+```
+
+The generated C++ carries `#line` directives, so the debugger works on your `.pycpp` file: breakpoints are set on its lines, the current line is shown from it, and variables keep their PyCPP names.
+
+```text
+(gdb) break game.pycpp:12        # lldb: b game.pycpp:12
+(gdb) run
+(gdb) next / step / finish       # step goes into functions, methods and operators (v + w -> def __add__)
+(gdb) print hp                   # also print pos (a struct shows its fields)
+(gdb) bt                         # the call stack, with .pycpp lines
+```
+
+`pycpp debug` uses gdb with g++, lldb with clang++ (either one if the other is missing), and Visual Studio (`devenv /debugexe`) with MSVC. Set `PYCPP_DEBUGGER` to use another, for example `PYCPP_DEBUGGER="gdb -tui"`.
+
+### **15.6 Editor integration**
 
 `pycpp check file.pycpp --error-format=short` prints one line per problem in the format most editors understand. `.vscode/tasks.json` contains three tasks built on it: **pycpp: check current file** (the default build task, Ctrl+Shift+B), **pycpp: watch current file** (re-checks on every save), and **pycpp: run current file**. Their problem matcher underlines errors and warnings in the editor and lists them in the Problems panel.
 

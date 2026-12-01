@@ -1,0 +1,11 @@
+# expect-exit: 1
+# expect-stderr: error[E0013]: a struct cannot have __init__
+# expect-stderr: use a class for a custom constructor
+struct S:
+    a: int
+
+    def __init__(self):
+        pass
+
+def main() -> int:
+    return 0

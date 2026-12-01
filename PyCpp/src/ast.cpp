@@ -220,3 +220,7 @@ void ChainedComparison::accept(ASTVisitor& visitor) {
 void LinkStmt::accept(ASTVisitor& visitor) {
     visitor.visit(*this);
 }
+
+void EnumDef::accept(ASTVisitor& visitor) {
+    visitor.visit(*this);
+}

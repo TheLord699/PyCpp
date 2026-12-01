@@ -20,6 +20,10 @@ std::map<std::string, ClassInfo>& classRegistry() {
     static std::map<std::string, ClassInfo> registry;
     return registry;
 }
+std::map<std::string, std::vector<std::string>>& enumRegistry() {   // enum name -> its members
+    static std::map<std::string, std::vector<std::string>> registry;
+    return registry;
+}
 std::string selfMemberAssigned(Stmt* stmt) {
     if (auto v = dynamic_cast<VarDecl*>(stmt))
         return v->var_name.rfind("self.", 0) == 0 ? v->var_name.substr(5) : "";
@@ -36,6 +40,10 @@ void pycpp::registerClasses(Program* program) {
     // [fix.py] Also records the declared type of every member (and covers structs), so the
     // code generator can tell which member accesses go through a pointer and need '->'.
     for (auto& stmt : program->statements) {
+        if (auto en = dynamic_cast<EnumDef*>(stmt.get())) {
+            enumRegistry()[en->name] = en->members;
+            continue;
+        }
         if (auto st = dynamic_cast<StructDef*>(stmt.get())) {
             ClassInfo& sinfo = classRegistry()[st->name];
             for (auto& f : st->fields) {
@@ -105,7 +113,9 @@ bool pycpp::hasMember(const std::string& cls, const std::string& member) {
     return false;
 }
 
-void pycpp::resetClassRegistry() { classRegistry().clear(); }
+void pycpp::resetClassRegistry() { classRegistry().clear(); enumRegistry().clear(); }
+
+bool pycpp::isEnum(const std::string& name) { return enumRegistry().count(name) > 0; }
 
 bool pycpp::hasSubclasses(const std::string& cls) {
     for (auto& entry : classRegistry()) if (entry.second.base == cls) return true;
@@ -564,9 +574,35 @@ std::string CodeGenerator::exprToString(Expr* expr) {
     return result;
 }
 
+// The enum type of an expression (Direction.UP, a variable declared as Direction), or "".
+std::string CodeGenerator::enumTypeOf(Expr* e) {
+    if (auto m = dynamic_cast<MemberAccess*>(e)) {
+        auto id = dynamic_cast<Identifier*>(m->object.get());
+        if (id && pycpp::isEnum(id->name) && !lookupVar(id->name)) return id->name;
+    }
+    const TypeInfo info = exprTypeInfo(e);
+    if (info.known && info.ptr == 0 && pycpp::isEnum(info.cls)) return info.cls;
+    return "";
+}
+
+// A C++ type the analyzer spelled out: its dicts are `std::map<...>` there, PyCPP's
+// pycpp::dict in generated code.
+std::string CodeGenerator::cppTypeText(const std::string& type) {
+    std::string out = type;
+    for (size_t at = out.find("std::map<"); at != std::string::npos; at = out.find("std::map<", at)) {
+        out.replace(at, 9, "pycpp::dict<");
+        useRuntime();
+    }
+    return out;
+}
+
 // An expression something iterates over: a string literal becomes a std::string (iterating
 // a C++ string literal would also visit its terminating '\0'), a list literal a std::vector.
 void CodeGenerator::generateIterable(Expr* e) {
+    if (auto id = dynamic_cast<Identifier*>(e); id && pycpp::isEnum(id->name) && !lookupVar(id->name)) {
+        output << "pycpp_enum_members(" << id->name << "{})";   // for d in Direction
+        return;
+    }
     if (dynamic_cast<StringLiteral*>(e) || dynamic_cast<FString*>(e)) {
         require("string");
         output << "std::string(";
@@ -826,7 +862,8 @@ void CodeGenerator::generateProgram(Program* program, IncludeManager& include_ma
                 }
             }
             else if (dynamic_cast<ClassDef*>(node) || dynamic_cast<StructDef*>(node) ||
-                dynamic_cast<TemplateDef*>(node) || dynamic_cast<ConstexprDef*>(node)) {
+                dynamic_cast<TemplateDef*>(node) || dynamic_cast<ConstexprDef*>(node) ||
+                dynamic_cast<EnumDef*>(node)) {
                 node->accept(*this);
                 output << "\n";
             }
@@ -839,7 +876,8 @@ void CodeGenerator::generateProgram(Program* program, IncludeManager& include_ma
         else {
             // Source file: classes, structs, templates and constants live in the header
             if (dynamic_cast<ClassDef*>(node) || dynamic_cast<StructDef*>(node) ||
-                dynamic_cast<TemplateDef*>(node) || dynamic_cast<ConstexprDef*>(node)) {
+                dynamic_cast<TemplateDef*>(node) || dynamic_cast<ConstexprDef*>(node) ||
+                dynamic_cast<EnumDef*>(node)) {
                 continue;
             }
             if (auto func = dynamic_cast<FunctionDef*>(node)) {
@@ -1375,10 +1413,14 @@ void CodeGenerator::generateClass(ClassDef* cls) {
         generateFunction(method.get());
     }
 
+    generateOperatorMethods(cls->name, cls->methods);
+
     // __str__ makes print(obj), str(obj) and f"{obj}" work
     if (cls->type_params.empty()) {
         for (auto& method : cls->methods) {
             if (method->name != "__str__") continue;
+            if (method->line > 0 && pycpp::lineDirectives() && !pycpp::source().name.empty())   // debugger: def __str__
+                output << "\n#line " << method->line << " \"" << cppEscape(pycpp::source().name) << "\"";
             output << "\n" << getIndent() << "friend std::ostream& operator<<(std::ostream& os, const " << cls->name
                    << "& self) { return os << const_cast<" << cls->name << "&>(self).__str__(); }\n";
             break;
@@ -1483,7 +1525,7 @@ void CodeGenerator::generateType(Type* type) {
             output << "void";
         }
         else {
-            output << basic_type->name;
+            output << cppTypeText(basic_type->name);
         }
 
         // Generic arguments: Container[int] -> Container<int>
@@ -1507,8 +1549,8 @@ void CodeGenerator::generateType(Type* type) {
         output << ">";
     }
     else if (auto dict_type = dynamic_cast<DictType*>(type)) {
-        require("map");
-        output << "std::map<";
+        useRuntime();   // pycpp::dict: insertion-ordered hash map (Python's dict)
+        output << "pycpp::dict<";
         generateType(dict_type->key_type.get());
         output << ", ";
         generateType(dict_type->value_type.get());
@@ -1559,7 +1601,9 @@ void CodeGenerator::generateExpression(Expr* expr) {
             // [fix2] bounds-checked, Python-style indexing: a[-1] works, a[99] raises IndexError
             useRuntime();
             const bool for_write = subscript_write;   // only the outermost subscript of `x[i] = v`
+            const bool for_update = subscript_update; // ... or of `x[i] += v`
             subscript_write = false;
+            subscript_update = false;
             // t[0] on a tuple -> std::get<0>(t)
             if (auto tuple_index = dynamic_cast<IntLiteral*>(call_expr->arguments[0].get())) {
                 const TypeInfo callee_info = exprTypeInfo(call_expr->callee.get());
@@ -1570,7 +1614,7 @@ void CodeGenerator::generateExpression(Expr* expr) {
                     return;
                 }
             }
-            output << (for_write ? "pycpp::at_w(" : "pycpp::at(");
+            output << (for_write ? "pycpp::at_w(" : for_update ? "pycpp::at_rw(" : "pycpp::at(");
             generateObjectOperand(call_expr->callee.get());
             output << ", ";
             generateExpression(call_expr->arguments[0].get());
@@ -1625,6 +1669,15 @@ void CodeGenerator::generateExpression(Expr* expr) {
                 generateExpression(call_expr->arguments[i].get());
             }
             output << ")";
+            return;
+        }
+
+        // Direction(5): the member with that value (ValueError if there is none)
+        if (auto en = dynamic_cast<Identifier*>(call_expr->callee.get());
+            en && pycpp::isEnum(en->name) && !lookupVar(en->name) && call_expr->arguments.size() == 1) {
+            output << "pycpp_enum_from_value(" << en->name << "{}, static_cast<long long>(";
+            generateExpression(call_expr->arguments[0].get());
+            output << "))";
             return;
         }
 
@@ -1758,10 +1811,12 @@ void CodeGenerator::generateExpression(Expr* expr) {
                 output << text->value.size();   // len("title"): a C++ string literal has no .size()
             }
             else if (call_expr->arguments.size() > 0) {
-                // an int, as in Python: len(xs) - 1 must be -1 for an empty list, not a huge size_t
-                output << "static_cast<int>((" << listLiteralPrefix(call_expr->arguments[0].get());
-                generateExpression(call_expr->arguments[0].get());
-                output << ").size())";
+                // an int, as in Python: len(xs) - 1 must be -1 for an empty list, not a huge size_t.
+                // A class or struct with __len__ is measured by it.
+                useRuntime();
+                output << "static_cast<int>(pycpp::py_len(";
+                generateIterable(call_expr->arguments[0].get());
+                output << "))";
             }
             else {
                 output << "0";
@@ -1865,7 +1920,7 @@ void CodeGenerator::generateExpression(Expr* expr) {
             return;
         }
         else if (function_name == "dict") {
-            output << "std::map<auto, auto>()";
+            output << "pycpp::dict<auto, auto>()";
             return;
         }
         else if (function_name == "tuple") {
@@ -2480,6 +2535,8 @@ void CodeGenerator::generateExpression(Expr* expr) {
                 generateExpression(member_access->object.get());
                 for (auto& arg : call_expr->arguments) {
                     output << ", " << listLiteralPrefix(arg.get());   // a template cannot take a braced list
+                    if (dynamic_cast<DictLiteral*>(arg.get()))       // d.update({"a": 1}): d's own type
+                        output << "std::remove_cvref_t<decltype(" << exprToString(member_access->object.get()) << ")>";
                     generateExpression(arg.get());
                 }
                 output << ")";
@@ -2491,7 +2548,21 @@ void CodeGenerator::generateExpression(Expr* expr) {
                 if (ident->name == "this") arrow = true;
             }
 
-            generateObjectOperand(member_access->object.get());
+            auto object_id = dynamic_cast<Identifier*>(member_access->object.get());
+            Type* object_type = object_id ? lookupVar(object_id->name) : nullptr;
+            if (object_id && object_id->name == "self" && current_class) {
+                output << "this";                                   // self.method(): this->method()
+            }
+            else if (object_type && object_type->is_const && !arrow && isUserObject(object_id)) {
+                // v: const &Vec2 -> v.length(): PyCPP methods are not const (Python has no const);
+                // `const` promises the function does not change v's fields, which stays checked
+                useRuntime();   // <type_traits>
+                output << "const_cast<std::remove_cvref_t<decltype(" << object_id->name << ")>&>("
+                       << object_id->name << ")";
+            }
+            else {
+                generateObjectOperand(member_access->object.get());
+            }
             output << (arrow ? "->" : ".") << method << "(";
             for (size_t i = 0; i < call_expr->arguments.size(); ++i) {
                 if (i > 0) output << ", ";
@@ -2612,7 +2683,8 @@ void CodeGenerator::generateExpression(Expr* expr) {
             // A list literal operand needs a type to be passed to a template
             auto operand = [&](Expr* e) {
                 if (dynamic_cast<ListLiteral*>(e))
-                    output << (bin_op->seq_type.rfind("std::vector<", 0) == 0 ? bin_op->seq_type : listLiteralPrefix(e));
+                    output << (bin_op->seq_type.rfind("std::vector<", 0) == 0 ? cppTypeText(bin_op->seq_type)
+                                                                               : listLiteralPrefix(e));
                 generateExpression(e);
             };
             const bool count_first = bin_op->seq_op == "rrepeat";
@@ -2747,6 +2819,8 @@ void CodeGenerator::generateExpression(Expr* expr) {
             bin_op->op == "|=" || bin_op->op == "^=" || bin_op->op == "<<=" ||
             bin_op->op == ">>=" || bin_op->op == "**=" || bin_op->op == "//=") {
 
+            if (auto sub = dynamic_cast<CallExpr*>(bin_op->left.get()); sub && sub->is_subscript)
+                subscript_update = true;   // obj[i] += v on a class goes through __getitem__/__setitem__
             generateExpression(bin_op->left.get());
             output << " " << bin_op->op << " ";
             generateExpression(bin_op->right.get());
@@ -2821,9 +2895,10 @@ void CodeGenerator::generateExpression(Expr* expr) {
     }
 
     if (auto ident = dynamic_cast<Identifier*>(expr)) {
-        // Handle 'self' in class context
+        // `self` used as a value (passed, returned, compared) is the object itself; `&self`
+        // gives the pointer. (self.x and self.f() use this-> and are handled where they occur.)
         if (ident->name == "self" && current_class) {
-            output << "this";
+            output << "(*this)";
         }
         else {
             output << ident->name;
@@ -2843,6 +2918,27 @@ void CodeGenerator::generateExpression(Expr* expr) {
     }
     // Enhanced member access handling for both objects and modules
     else if (auto member_access = dynamic_cast<MemberAccess*>(expr)) {
+        // Direction.UP -> Direction::UP;  d.name -> "UP";  d.value -> its integer
+        if (auto en = dynamic_cast<Identifier*>(member_access->object.get());
+            en && pycpp::isEnum(en->name) && !lookupVar(en->name)) {
+            output << en->name << "::" << member_access->member;
+            return;
+        }
+        if ((member_access->member == "name" || member_access->member == "value") &&
+            (member_access->enum_property || !enumTypeOf(member_access->object.get()).empty())) {
+            if (member_access->member == "name") {
+                require("string");
+                output << "std::string(pycpp_enum_name(";
+                generateExpression(member_access->object.get());
+                output << "))";
+            }
+            else {
+                output << "static_cast<long long>(";
+                generateExpression(member_access->object.get());
+                output << ")";
+            }
+            return;
+        }
         // Module access (greetings.hello, graphics.shapes.PI, alias.fn): the generated
         // headers declare plain functions, so only the member name is emitted.
         if (isModuleExpr(member_access->object.get())) {
@@ -2938,8 +3034,163 @@ void CodeGenerator::visit(StructDef& node) {
         }
         output << ";\n";
     }
+    if (!node.methods.empty()) {
+        // Methods are generated like a class's (`self` is `this`). There is no constructor,
+        // so the struct stays an aggregate: V(1.0, 2.0) fills the fields in order.
+        ClassDef shell;
+        shell.name = node.name;
+        ClassDef* previous_class = current_class;
+        current_class = &shell;
+        for (auto& method : node.methods) {
+            output << "\n";
+            generateFunction(method.get());
+        }
+        generateOperatorMethods(node.name, node.methods);
+        for (auto& method : node.methods) {
+            if (method->name != "__str__") continue;
+            if (method->line > 0 && pycpp::lineDirectives() && !pycpp::source().name.empty())   // debugger: def __str__
+                output << "\n#line " << method->line << " \"" << cppEscape(pycpp::source().name) << "\"";
+            output << "\n" << getIndent() << "friend std::ostream& operator<<(std::ostream& os, const " << node.name
+                   << "& self) { return os << const_cast<" << node.name << "&>(self).__str__(); }\n";
+            break;
+        }
+        current_class = previous_class;
+    }
     dedent();
     output << getIndent() << "};\n";
+}
+
+// C++ operators for the Python special methods of a class or struct: v + w calls
+// v.__add__(w), -v calls v.__neg__(), 2.0 * v calls v.__rmul__(2.0), v += w calls
+// v.__iadd__(w) (or v = v.__add__(w)), and so on. They are const (through a const_cast, as
+// PyCPP methods are not), so they also work on `const &T` parameters.
+void CodeGenerator::generateOperatorMethods(const std::string& type_name,
+                                            const std::vector<std::unique_ptr<FunctionDef>>& methods) {
+    static const std::vector<std::pair<const char*, const char*>> binary = {
+        {"__add__", "+"}, {"__sub__", "-"}, {"__mul__", "*"}, {"__truediv__", "/"}, {"__mod__", "%"},
+        {"__eq__", "=="}, {"__ne__", "!="}, {"__lt__", "<"}, {"__le__", "<="}, {"__gt__", ">"},
+        {"__ge__", ">="}, {"__and__", "&"}, {"__or__", "|"}, {"__xor__", "^"} };
+    static const std::vector<std::pair<const char*, const char*>> unary = {
+        {"__neg__", "-"}, {"__pos__", "+"}, {"__invert__", "~"} };
+    std::map<std::string, FunctionDef*> by_name;
+    for (auto& m : methods) by_name[m->name] = m.get();
+    auto params = [](FunctionDef* f) {
+        std::vector<const Parameter*> out;
+        for (auto& p : f->parameters) if (p.name != "self") out.push_back(&p);
+        return out;
+    };
+    auto typeText = [&](Type* t) {
+        std::ostringstream saved;
+        saved.swap(output);
+        if (t) generateType(t); else output << "auto";
+        std::string text = output.str();
+        output.swap(saved);
+        return text;
+    };
+    const std::string self = "const_cast<" + type_name + "*>(this)";
+    bool any = false;
+    FunctionDef* current = nullptr;   // the special method the next operator comes from
+    auto line = [&](const std::string& text) {
+        if (!any) { output << "\n" << getIndent() << "// operators: Python special methods\n"; any = true; }
+        // a debugger attributes the operator to its `def __add__` line, not to whatever came before
+        if (current && current->line > 0 && pycpp::lineDirectives() && !pycpp::source().name.empty())
+            output << "#line " << current->line << " \"" << cppEscape(pycpp::source().name) << "\"\n";
+        output << getIndent() << text << "\n";
+    };
+
+    for (const auto& [dunder, op] : binary) {
+        auto it = by_name.find(dunder);
+        if (it == by_name.end()) continue;
+        const auto ps = params(it->second);
+        if (ps.size() != 1) continue;
+        current = it->second;
+        const std::string pt = typeText(ps[0]->type.get());
+        line(std::string("auto operator") + op + "(" + pt + " other) const { return " + self + "->" + dunder +
+             "(other); }");
+        // a += b: __iadd__ if there is one, else a = a + b when + gives this type back
+        const std::string compound = std::string(op) + "=";
+        if (std::string(op).size() == 1 && std::string("+-*/%&|^").find(op) != std::string::npos) {
+            const std::string inplace = std::string("__i") + (dunder + 2);
+            auto ip = by_name.find(inplace);
+            if (ip != by_name.end() && params(ip->second).size() == 1) {
+                current = ip->second;
+                line(type_name + "& operator" + compound + "(" + typeText(params(ip->second)[0]->type.get()) +
+                     " other) { this->" + inplace + "(other); return *this; }");
+            }
+            else if (it->second->return_type && typeText(it->second->return_type.get()) == type_name) {
+                line(type_name + "& operator" + compound + "(" + pt + " other) { *this = this->" + dunder +
+                     "(other); return *this; }");
+            }
+        }
+        // 2.0 * v: __rmul__ (only for another left type, so v * v stays unambiguous)
+        const std::string reflected = std::string("__r") + (dunder + 2);
+        auto rf = by_name.find(reflected);
+        if (rf != by_name.end() && params(rf->second).size() == 1) {
+            current = rf->second;
+            const std::string lt = typeText(params(rf->second)[0]->type.get());
+            if (lt != type_name)
+                line(std::string("friend auto operator") + op + "(" + lt + " other, const " + type_name +
+                     "& self) { return const_cast<" + type_name + "&>(self)." + reflected + "(other); }");
+        }
+    }
+    for (const auto& [dunder, op] : unary) {
+        auto it = by_name.find(dunder);
+        if (it != by_name.end() && params(it->second).empty()) {
+            current = it->second;
+            line(std::string("auto operator") + op + "() const { return " + self + "->" + dunder + "(); }");
+        }
+    }
+    if (auto it = by_name.find("__bool__"); it != by_name.end() && params(it->second).empty() && (current = it->second))
+        line("explicit operator bool() const { return " + self + "->__bool__(); }");
+    if (auto it = by_name.find("__call__"); it != by_name.end()) {
+        current = it->second;
+        std::string decl, args;
+        for (const Parameter* p : params(it->second)) {
+            decl += (decl.empty() ? "" : ", ") + typeText(p->type.get()) + " " + p->name;
+            args += (args.empty() ? "" : ", ") + p->name;
+        }
+        line("decltype(auto) operator()(" + decl + ") { return this->__call__(" + args + "); }");
+    }
+}
+
+// enum Direction: -> enum class Direction, plus the functions behind print(d) ("Direction.UP"),
+// d.name, Direction(5) and `for d in Direction`. They are found by argument-dependent lookup,
+// so they also work where the enum is imported.
+void CodeGenerator::visit(EnumDef& node) {
+    useRuntime();          // ValueError for Direction(99)
+    require("iostream");
+    require("vector");
+    long long low = 0, high = 0;
+    for (long long v : node.values) { low = std::min(low, v); high = std::max(high, v); }
+    const bool wide = low < INT_MIN || high > INT_MAX;
+    const std::string& E = node.name;
+    const std::string ind = getIndent();
+    output << ind << "enum class " << E << (wide ? " : long long" : " : int") << " {";
+    for (size_t i = 0; i < node.members.size(); ++i)
+        output << (i ? ", " : " ") << node.members[i] << " = " << node.values[i];
+    output << " };\n";
+    // a member with the value of an earlier one is an alias of it, as in Python
+    std::vector<size_t> distinct;
+    std::set<long long> seen;
+    for (size_t i = 0; i < node.values.size(); ++i) if (seen.insert(node.values[i]).second) distinct.push_back(i);
+    output << ind << "inline const char* pycpp_enum_name(" << E << " v) {\n"
+           << ind << "    switch (v) {\n";
+    for (size_t i : distinct)
+        output << ind << "    case " << E << "::" << node.members[i] << ": return \"" << node.members[i] << "\";\n";
+    output << ind << "    }\n" << ind << "    return \"?\";\n" << ind << "}\n";
+    output << ind << "inline std::ostream& operator<<(std::ostream& os, " << E << " v) { return os << \"" << E
+           << ".\" << pycpp_enum_name(v); }\n";
+    output << ind << "inline " << E << " pycpp_enum_from_value(" << E << ", long long v) {\n"
+           << ind << "    switch (v) {\n" << ind << "   ";
+    for (size_t i : distinct) output << " case " << node.values[i] << ":";
+    output << " return static_cast<" << E << ">(v);\n"
+           << ind << "    }\n"
+           << ind << "    throw pycpp::ValueError(std::to_string(v) + \" is not a valid " << E << "\");\n"
+           << ind << "}\n";
+    output << ind << "inline const std::vector<" << E << ">& pycpp_enum_members(" << E << ") {\n"
+           << ind << "    static const std::vector<" << E << "> all{";
+    for (size_t k = 0; k < distinct.size(); ++k) output << (k ? ", " : "") << E << "::" << node.members[distinct[k]];
+    output << "};\n" << ind << "    return all;\n" << ind << "}\n";
 }
 
 void CodeGenerator::visit(TemplateDef& node) {
@@ -3692,13 +3943,14 @@ void CodeGenerator::generateComprehension(Comprehension* comp) {
     auto known = [](const std::string& t) { return !t.empty() && t.find("auto") == std::string::npos; };
     if (comp->kind == Comprehension::Kind::Dict) {
         if (known(comp->element_type) && known(comp->value_type)) {
-            output << "std::map<" << comp->element_type << ", " << comp->value_type << "> pycpp_r; ";
+            output << "pycpp::dict<" << cppTypeText(comp->element_type) << ", " << cppTypeText(comp->value_type)
+                   << "> pycpp_r; ";
         }
         else {
             output << "auto pycpp_probe = " << capture << "() { " << probe_loops
                    << "return std::make_pair(" << element << ", " << value << "); " << probe_closing << "std::abort(); }; "
                    << "using pycpp_kv = decltype(pycpp_probe()); "
-                   << "std::map<typename pycpp_kv::first_type, typename pycpp_kv::second_type> pycpp_r; ";
+                   << "pycpp::dict<typename pycpp_kv::first_type, typename pycpp_kv::second_type> pycpp_r; ";
         }
         output << fill_loops << "pycpp_r.insert_or_assign(" << element << ", " << value << "); " << closing;
     }
@@ -3706,7 +3958,7 @@ void CodeGenerator::generateComprehension(Comprehension* comp) {
         const char* container = comp->kind == Comprehension::Kind::Set ? "std::set" : "std::vector";
         const char* add = comp->kind == Comprehension::Kind::Set ? "insert" : "push_back";
         if (known(comp->element_type)) {
-            output << container << "<" << comp->element_type << "> pycpp_r; ";
+            output << container << "<" << cppTypeText(comp->element_type) << "> pycpp_r; ";
         }
         else {
             output << "auto pycpp_probe = " << capture << "() { " << probe_loops
@@ -3817,7 +4069,7 @@ void CodeGenerator::visit(UnpackStmt& node) {
             auto mentions = [&type](const char* word) { return type.find(word) != std::string::npos; };
             if (type.empty() || mentions("auto") || mentions("unknown") || mentions("None") || mentions("void"))
                 type = "auto";
-            output << getIndent() << type << " " << id->name << " = " << element << ";\n";
+            output << getIndent() << cppTypeText(type) << " " << id->name << " = " << element << ";\n";
             declareVar(id->name, nullptr);
             continue;
         }

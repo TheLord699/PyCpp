@@ -1,0 +1,12 @@
+# expect-exit: 0
+# args: -g
+# expect-stdout: debug build 70
+# -g builds with debug information (and the runtime header precompiled the same way);
+# the program runs as usual. `pycpp debug file` builds like this and opens gdb/lldb.
+def damage(hp: int, amount: int) -> int:
+    left = hp - amount
+    return left
+
+def main() -> int:
+    print("debug build", damage(100, 30))
+    return 0

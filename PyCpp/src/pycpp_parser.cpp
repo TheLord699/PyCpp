@@ -530,6 +530,48 @@ std::unique_ptr<Stmt> PyCppParser::parseTopLevelStatement() {
         return parseUseStmt();
     }
 
+    // enum Name:  (`enum` followed by a name and ':'; a plain name otherwise)
+    if (check(TokenType::IDENTIFIER) && peek().value == "enum" && checkNext(TokenType::IDENTIFIER) &&
+        position + 2 < tokens.size() && tokens[position + 2].type == TokenType::COLON) {
+        const Token keyword = advance();
+        auto en = std::make_unique<EnumDef>();
+        en->line = keyword.line;
+        en->column = keyword.column;
+        en->name = advance().value;
+        consume(TokenType::COLON, "Expected ':' after the enum name");
+        consume(TokenType::NEWLINE, "Expected newline after 'enum " + en->name + ":'");
+        handleIndentation();
+        if (!check(TokenType::INDENT))
+            throw std::runtime_error("Expected an indented enum body at line " + std::to_string(peek().line) + ":" +
+                                     std::to_string(peek().column));
+        advance();
+        long long next = 0;
+        std::set<std::string> seen;
+        while (!atEnd()) {
+            handleIndentation();
+            if (check(TokenType::DEDENT)) { advance(); break; }
+            if (check(TokenType::NEWLINE)) { advance(); continue; }
+            if (check(TokenType::PASS)) { advance(); match(TokenType::NEWLINE); continue; }
+            const Token member = consume(TokenType::IDENTIFIER, "Expected an enum member name");
+            if (!seen.insert(member.value).second)
+                throw std::runtime_error("the enum member '" + member.value + "' is defined more than once");
+            long long value = next;
+            if (match(TokenType::EQUAL)) {
+                const bool negative = match(TokenType::MINUS);
+                const Token number = consume(TokenType::NUMBER, "Expected an integer value for the enum member");
+                if (number.value.find_first_of(".eE") != std::string::npos)
+                    throw std::runtime_error("enum values must be integers");
+                value = std::stoll(number.value) * (negative ? -1 : 1);
+            }
+            en->members.push_back(member.value);
+            en->values.push_back(value);
+            next = value + 1;
+            expectStatementEnd();
+        }
+        if (en->members.empty()) throw std::runtime_error("enum '" + en->name + "' has no members");
+        return en;
+    }
+
     // link "raylib", "m" [if windows|linux|macos]   (`link` followed by a string: a name otherwise)
     if (check(TokenType::IDENTIFIER) && peek().value == "link" && checkNext(TokenType::STRING_LITERAL)) {
         const Token keyword = advance();
@@ -1214,8 +1256,23 @@ std::unique_ptr<StructDef> PyCppParser::parseStructDef() {
         if (check(TokenType::IDENTIFIER) && checkNext(TokenType::COLON)) {
             struct_def->fields.push_back(parseVarDecl());
         }
+        else if (check(TokenType::DEF)) {   // methods: def length(self) -> float:
+            advance();
+            auto method = parseFunctionDef();
+            if (method->name == "__init__")
+                throw std::runtime_error("a struct cannot have __init__: its fields are filled in order, "
+                                         "V(1.0, 2.0); use a class for a custom constructor");
+            struct_def->methods.push_back(std::move(method));
+        }
+        else if (check(TokenType::PASS)) {
+            advance();
+            match(TokenType::NEWLINE);
+        }
+        else if (check(TokenType::NEWLINE)) {
+            advance();
+        }
         else {
-            throw std::runtime_error("Expected a field declaration in struct '" +
+            throw std::runtime_error("Expected a field declaration or a method in struct '" +
                 struct_def->name + "' at line " + std::to_string(peek().line) +
                 ":" + std::to_string(peek().column));
         }

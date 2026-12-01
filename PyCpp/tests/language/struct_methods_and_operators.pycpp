@@ -1,0 +1,83 @@
+# expect-exit: 0
+# expect-stdout: Vec2(2.0, 0.0) Vec2(-2.0, -0.0) Vec2(1.0, -2.0) Vec2(1.0, 0.0) Vec2(1.5, 1.0)
+# expect-stdout: True False 1.0 4.0
+# expect-stdout: Vec2(0.0, 0.0) Vec2(3.0, 0.0)
+# expect-stdout: 6 8 True False True
+# expect-stdout: grid ok
+# expect-no-stderr: warning
+# Struct methods and operators from special methods: + - * / unary -, == !=, 2.0 * v via
+# __rmul__, += derived from __add__, __getitem__/__setitem__ (also g[i] += 1), __len__,
+# __contains__, __bool__, and methods called on a `const &` parameter.
+struct Vec2:
+    x: float = 0.0
+    y: float = 0.0
+
+    def __add__(self, o: Vec2) -> Vec2:
+        return Vec2(self.x + o.x, self.y + o.y)
+
+    def __sub__(self, o: Vec2) -> Vec2:
+        return Vec2(self.x - o.x, self.y - o.y)
+
+    def __mul__(self, k: float) -> Vec2:
+        return Vec2(self.x * k, self.y * k)
+
+    def __rmul__(self, k: float) -> Vec2:
+        return Vec2(self.x * k, self.y * k)
+
+    def __truediv__(self, k: float) -> Vec2:
+        return Vec2(self.x / k, self.y / k)
+
+    def __neg__(self) -> Vec2:
+        return Vec2(-self.x, -self.y)
+
+    def __eq__(self, o: Vec2) -> bool:
+        return self.x == o.x and self.y == o.y
+
+    def dot(self, o: Vec2) -> float:
+        return self.x * o.x + self.y * o.y
+
+    def length_sq(self) -> float:
+        return self.dot(self)
+
+    def __str__(self) -> str:
+        return "Vec2(" + str(self.x) + ", " + str(self.y) + ")"
+
+class Grid:
+    def __init__(self, w: int, h: int):
+        self.w: int = w
+        self.h: int = h
+        self.cells: list[int] = [0] * (w * h)
+
+    def __getitem__(self, i: int) -> int:
+        return self.cells[i]
+
+    def __setitem__(self, i: int, v: int) -> void:
+        self.cells[i] = v
+
+    def __len__(self) -> int:
+        return self.w * self.h
+
+    def __contains__(self, v: int) -> bool:
+        return v in self.cells
+
+    def __bool__(self) -> bool:
+        return self.w > 0
+
+def speed(v: const &Vec2) -> float:
+    return v.length_sq()
+
+def main() -> int:
+    pos = Vec2(1.0, 2.0)
+    vel = Vec2(0.5, -1.0)
+    pos += vel * 2.0
+    print(pos, -pos, 2.0 * vel, pos / 2.0, pos - vel)
+    print(pos == Vec2(2.0, 0.0), pos != Vec2(2.0, 0.0), pos.dot(vel), speed(pos))
+    origin = Vec2()
+    print(origin, Vec2(3.0))
+    g = Grid(3, 2)
+    g[4] = 7
+    g[4] += 1
+    print(len(g), g[4], 8 in g, 9 in g, bool(g))
+    if g:
+        print("grid ok")
+    return 0

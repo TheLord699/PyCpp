@@ -15,6 +15,7 @@ inline const char* const kPycppRuntime = R"PYCPP(#ifndef PYCPP_RUNTIME_H
 #include <charconv>
 #include <cctype>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -25,7 +26,9 @@ inline const char* const kPycppRuntime = R"PYCPP(#ifndef PYCPP_RUNTIME_H
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <list>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <random>
 #include <set>
@@ -34,6 +37,7 @@ inline const char* const kPycppRuntime = R"PYCPP(#ifndef PYCPP_RUNTIME_H
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -132,6 +136,182 @@ struct is_map_t<std::map<K, V, C, A>> : std::true_type {};
 template<class T> struct is_set_t : std::false_type {};
 template<class K, class C, class A>
 struct is_set_t<std::set<K, C, A>> : std::true_type {};
+
+// ---- dict: Python's dict, a hash map that remembers insertion order ----
+
+inline void hash_combine(std::size_t& seed, std::size_t h) noexcept {
+    seed ^= h + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+}
+
+// Keys a dict can hash: what std::hash knows (numbers, str, enums), tuples of those, and
+// classes or structs that define __hash__.
+template<class T>
+constexpr bool hashable_key() {
+    if constexpr (requires (T& v) { v.__hash__(); }) {
+        return true;
+    } else if constexpr (is_tuple_v<T>) {
+        return []<std::size_t... I>(std::index_sequence<I...>) {
+            return (hashable_key<std::tuple_element_t<I, T>>() && ...);
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else {
+        return requires (const T& v) { { std::hash<T>{}(v) } -> std::convertible_to<std::size_t>; };
+    }
+}
+
+struct key_hash {
+    template<class T>
+    std::size_t operator()(const T& v) const {
+        if constexpr (requires (T& x) { x.__hash__(); }) {
+            return static_cast<std::size_t>(const_cast<T&>(v).__hash__());
+        } else if constexpr (is_tuple_v<T>) {
+            std::size_t seed = std::tuple_size_v<T>;
+            std::apply([&](const auto&... item) { (hash_combine(seed, (*this)(item)), ...); }, v);
+            return seed;
+        } else {
+            return std::hash<T>{}(v);
+        }
+    }
+};
+
+// Insertion-ordered: iterating, printing, keys() and items() follow the order keys were
+// first added, as in Python, and lookups take constant time. The entries live in a list
+// (so iterators stay valid when other keys are removed); the index maps a key to its entry.
+// Keys without a hash but with `<` are indexed by a sorted map instead.
+template<class K, class V>
+class dict {
+public:
+    using key_type = K;
+    using mapped_type = V;
+    using value_type = std::pair<const K, V>;
+    using size_type = std::size_t;
+private:
+    using storage = std::list<value_type>;
+public:
+    using iterator = typename storage::iterator;
+    using const_iterator = typename storage::const_iterator;
+private:
+    using index_type = std::conditional_t<hashable_key<K>(), std::unordered_map<K, iterator, key_hash>,
+                                          std::map<K, iterator>>;
+    storage items_;
+    index_type index_;
+
+    void rebuild() {
+        index_.clear();
+        for (auto it = items_.begin(); it != items_.end(); ++it) index_.emplace(it->first, it);
+    }
+    template<class M>
+    iterator append(const K& key, M&& value) {
+        items_.emplace_back(key, std::forward<M>(value));
+        const iterator last = std::prev(items_.end());
+        index_.emplace(key, last);
+        return last;
+    }
+public:
+    dict() = default;
+    dict(std::initializer_list<value_type> init) { for (const auto& kv : init) insert_or_assign(kv.first, kv.second); }
+    template<class It>
+    dict(It first, It last) { for (; first != last; ++first) insert_or_assign(first->first, first->second); }
+    dict(const dict& other) : items_(other.items_) { rebuild(); }
+    dict(dict&&) noexcept = default;
+    dict& operator=(const dict& other) {
+        if (this != &other) { dict copy(other); swap(copy); }
+        return *this;
+    }
+    dict& operator=(dict&&) noexcept = default;
+    dict& operator=(std::initializer_list<value_type> init) {
+        clear();
+        for (const auto& kv : init) insert_or_assign(kv.first, kv.second);
+        return *this;
+    }
+
+    iterator begin() { return items_.begin(); }
+    iterator end() { return items_.end(); }
+    const_iterator begin() const { return items_.begin(); }
+    const_iterator end() const { return items_.end(); }
+    const_iterator cbegin() const { return items_.cbegin(); }
+    const_iterator cend() const { return items_.cend(); }
+    size_type size() const { return items_.size(); }
+    bool empty() const { return items_.empty(); }
+    void clear() { index_.clear(); items_.clear(); }
+    void swap(dict& other) noexcept { items_.swap(other.items_); index_.swap(other.index_); }
+
+    iterator find(const K& key) {
+        auto it = index_.find(key);
+        return it == index_.end() ? items_.end() : it->second;
+    }
+    const_iterator find(const K& key) const {
+        auto it = index_.find(key);
+        return it == index_.end() ? items_.cend() : const_iterator(it->second);
+    }
+    size_type count(const K& key) const { return index_.count(key); }
+    bool contains(const K& key) const { return index_.count(key) != 0; }
+
+    V& operator[](const K& key) {
+        auto it = index_.find(key);
+        if (it != index_.end()) return it->second->second;
+        return append(key, V{})->second;
+    }
+    V& at(const K& key) {
+        auto it = index_.find(key);
+        if (it == index_.end()) throw std::out_of_range("dict key not found");
+        return it->second->second;
+    }
+    const V& at(const K& key) const {
+        auto it = index_.find(key);
+        if (it == index_.end()) throw std::out_of_range("dict key not found");
+        return it->second->second;
+    }
+
+    template<class M>
+    std::pair<iterator, bool> insert_or_assign(const K& key, M&& value) {   // d[k] = v
+        auto it = index_.find(key);
+        if (it != index_.end()) {
+            it->second->second = std::forward<M>(value);
+            return { it->second, false };
+        }
+        return { append(key, std::forward<M>(value)), true };
+    }
+    std::pair<iterator, bool> insert(const value_type& kv) {                // keeps an existing value
+        auto it = index_.find(kv.first);
+        if (it != index_.end()) return { it->second, false };
+        return { append(kv.first, kv.second), true };
+    }
+    template<class It>
+    void insert(It first, It last) { for (; first != last; ++first) insert(value_type(first->first, first->second)); }
+    template<class... A>
+    std::pair<iterator, bool> try_emplace(const K& key, A&&... args) {
+        auto it = index_.find(key);
+        if (it != index_.end()) return { it->second, false };
+        return { append(key, V(std::forward<A>(args)...)), true };
+    }
+    template<class... A>
+    std::pair<iterator, bool> emplace(A&&... args) { return insert(value_type(std::forward<A>(args)...)); }
+
+    iterator erase(const_iterator pos) {
+        index_.erase(pos->first);
+        return items_.erase(pos);
+    }
+    size_type erase(const K& key) {
+        auto it = index_.find(key);
+        if (it == index_.end()) return 0;
+        items_.erase(it->second);
+        index_.erase(it);
+        return 1;
+    }
+
+    // equal when they hold the same keys and values, in any order (as in Python)
+    bool operator==(const dict& other) const {
+        if (size() != other.size()) return false;
+        for (const auto& kv : items_) {
+            auto it = other.find(kv.first);
+            if (it == other.end() || !(it->second == kv.second)) return false;
+        }
+        return true;
+    }
+};
+
+template<class K, class V>
+struct is_map_t<dict<K, V>> : std::true_type {};
 
 template<class T> inline constexpr bool is_vector_v = is_vector_t<plain_t<T>>::value;
 template<class T> inline constexpr bool is_map_v = is_map_t<plain_t<T>>::value;
@@ -372,6 +552,8 @@ std::string float_to_str(T value) {
     return s;
 }
 
+inline std::string demangle_type(const char* raw);
+
 template<class T>
 void append_str(std::string& out, const T& value) {
     if constexpr (is_text<T>) {
@@ -401,10 +583,13 @@ void append_str(std::string& out, const T& value) {
         append_container(out, value);
     } else if constexpr (std::is_base_of_v<Exception, plain_t<T>>) {
         out += value.what();
-    } else {
+    } else if constexpr (requires (std::ostream& os) { os << value; }) {
         std::ostringstream stream;
         stream << value;
         out += stream.str();
+    } else {
+        // an object without __str__, as Python shows it (without the address)
+        out += "<" + demangle_type(typeid(T).name()) + " object>";
     }
 }
 
@@ -469,7 +654,7 @@ std::string as_text(const T& value) {
 // -----------------------------------------------------------------------------
 
 template<class A, class B>
-constexpr auto truediv(A a, B b) {
+constexpr auto truediv_number(A a, B b) {
     if (b == 0) fail("ZeroDivisionError", "division by zero");
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>)
         return static_cast<double>(a) / static_cast<double>(b);
@@ -478,7 +663,7 @@ constexpr auto truediv(A a, B b) {
 }
 
 template<class A, class B>
-constexpr auto floordiv(A a, B b) {
+constexpr auto floordiv_number(A a, B b) {
     if (b == 0) fail("ZeroDivisionError",
         (std::is_integral_v<A> && std::is_integral_v<B>)
             ? "integer division by zero" : "float floor division by zero");
@@ -499,7 +684,7 @@ constexpr auto floordiv(A a, B b) {
 }
 
 template<class A, class B>
-constexpr auto mod(A a, B b) {
+constexpr auto mod_number(A a, B b) {
     if (b == 0) fail("ZeroDivisionError", "modulo by zero");
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
         if constexpr (std::is_signed_v<A> && std::is_signed_v<B>) {
@@ -518,7 +703,7 @@ constexpr auto mod(A a, B b) {
 // a ** b: int ** non-negative int is an exact integer (OverflowError if it does not fit);
 // a float operand makes the result a float, as in Python.
 template<class A, class B>
-auto power(A a, B b) {
+auto power_number(A a, B b) {
     if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
         if (b < 0)   // Python gives a float here; the static result type is an integer
             fail("ValueError", "an integer raised to a negative integer power is a float; "
@@ -559,6 +744,25 @@ auto power(A a, B b) {
         return std::pow(static_cast<double>(a), static_cast<double>(b));
     }
 }
+
+
+// a / b, a // b, a % b, a ** b: a class or struct may implement them (__truediv__, ...,
+// or the reflected __rtruediv__ on the right operand); numbers use Python's rules above.
+#define PYCPP_ARITH(name, dunder, rdunder)                                              \
+    template<class A, class B>                                                         \
+    constexpr decltype(auto) name(A&& a, B&& b) {                                      \
+        if constexpr (requires { const_cast<plain_t<A>&>(a).dunder(b); })               \
+            return const_cast<plain_t<A>&>(a).dunder(b);                               \
+        else if constexpr (requires { const_cast<plain_t<B>&>(b).rdunder(a); })         \
+            return const_cast<plain_t<B>&>(b).rdunder(a);                              \
+        else                                                                           \
+            return name##_number(a, b);                                                \
+    }
+PYCPP_ARITH(truediv, __truediv__, __rtruediv__)
+PYCPP_ARITH(floordiv, __floordiv__, __rfloordiv__)
+PYCPP_ARITH(mod, __mod__, __rmod__)
+PYCPP_ARITH(power, __pow__, __rpow__)
+#undef PYCPP_ARITH
 
 // round(x): the nearest integer, ties to even (round(2.5) == 2, round(-0.5) == 0), as an int
 template<class T>
@@ -837,7 +1041,9 @@ inline int randint(int lo, int hi) {
 
 template<class C, class T>
 bool contains(const C& container, const T& value) {
-    if constexpr (is_text<C>) {
+    if constexpr (requires { const_cast<C&>(container).__contains__(value); }) {   // x in obj
+        return static_cast<bool>(const_cast<C&>(container).__contains__(value));
+    } else if constexpr (is_text<C>) {
         const std::string_view hay(container);
         if constexpr (is_text<T>) return hay.find(std::string_view(value)) != std::string_view::npos;
         else return hay.find(value) != std::string_view::npos;
@@ -873,7 +1079,9 @@ decltype(auto) at(C&& container, I index) {
     constexpr bool dictionary = requires { typename P::mapped_type; };
     constexpr bool direct = std::is_pointer_v<P> || std::is_array_v<P> ||
                             !std::is_integral_v<I>;
-    if constexpr (dictionary) {
+    if constexpr (requires { const_cast<P&>(container).__getitem__(index); }) {   // a class's obj[i]
+        return const_cast<P&>(container).__getitem__(index);
+    } else if constexpr (dictionary) {
         auto it = container.find(index);
         if (it == container.end()) fail("KeyError", to_repr(index));
         return (it->second);
@@ -890,11 +1098,46 @@ decltype(auto) at(C&& container, I index) {
     }
 }
 
+// obj[i] = value on a class with __setitem__: the assignment calls obj.__setitem__(i, value)
+template<class C, class I>
+struct setitem_ref {
+    C& object;
+    I index;
+    template<class V>
+    setitem_ref& operator=(V&& value) { object.__setitem__(index, std::forward<V>(value)); return *this; }
+    // obj[i] += 1 reads with __getitem__ first
+    decltype(auto) get() const { return object.__getitem__(index); }
+    operator decltype(std::declval<C&>().__getitem__(std::declval<I>()))() const { return get(); }
+    template<class V> setitem_ref& operator+=(V&& v) { return *this = get() + std::forward<V>(v); }
+    template<class V> setitem_ref& operator-=(V&& v) { return *this = get() - std::forward<V>(v); }
+    template<class V> setitem_ref& operator*=(V&& v) { return *this = get() * std::forward<V>(v); }
+};
+
 template<class C, class I>
 decltype(auto) at_w(C&& container, I index) {
     using P = plain_t<C>;
-    if constexpr (requires { typename P::mapped_type; }) return (container[index]);
+    if constexpr (requires (P& o) { o.__setitem__(index, o.__getitem__(index)); })
+        return setitem_ref<P, I>{ container, index };
+    else if constexpr (requires { typename P::mapped_type; }) return (container[index]);
     else return at(std::forward<C>(container), index);
+}
+
+// obj[i] += v: a class with __setitem__ is read and written through its methods; anything
+// else is the element itself (a missing dict key still raises KeyError, as in Python)
+template<class C, class I>
+decltype(auto) at_rw(C&& container, I index) {
+    using P = plain_t<C>;
+    if constexpr (requires (P& o) { o.__setitem__(index, o.__getitem__(index)); })
+        return setitem_ref<P, I>{ container, index };
+    else return at(std::forward<C>(container), index);
+}
+
+// len(x): a class's __len__, else the collection's size
+template<class C>
+long long py_len(const C& c) {
+    if constexpr (requires { const_cast<C&>(c).__len__(); }) return static_cast<long long>(const_cast<C&>(c).__len__());
+    else if constexpr (std::is_pointer_v<C>) return py_len(*c);
+    else return static_cast<long long>(c.size());
 }
 
 // -----------------------------------------------------------------------------

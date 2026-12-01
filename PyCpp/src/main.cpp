@@ -137,6 +137,8 @@ struct Options {
     bool useCache = true;     // --no-cache: rebuild every module
     bool usePch = true;       // --no-pch: don't precompile the runtime header
     bool autoLink = true;     // --no-auto-link: `use <raylib.h>` does not link raylib by itself
+    bool debug = false;       // -g / --debug: build with debug information
+    bool launchDebugger = false;   // `pycpp debug file`: build with -g, then open it in a debugger
     unsigned jobs = 0;        // -j N (0: one per CPU core)
     CompilerKind compiler = CompilerKind::Auto;
     std::vector<std::string> importPaths;
@@ -575,7 +577,7 @@ static std::string prepareRuntimePch(const Options& opt, CompilerKind compiler, 
     std::ostringstream key;
     key << std::hex << std::setw(16) << std::setfill('0')
         << fnv1a(std::string(kPycppRuntime) + "\n" + version + "\n" +
-                 CompilerBackend::buildPchCommand(compiler, "<h>", "<o>", opt.buildOnly));
+                 CompilerBackend::buildPchCommand(compiler, "<h>", "<o>", opt.buildOnly, opt.debug));
 
     fs::path root = userCacheDir();
     fs::path dir = root.empty() ? fs::path() : root / "pch" / key.str();
@@ -597,7 +599,7 @@ static std::string prepareRuntimePch(const Options& opt, CompilerKind compiler, 
     const std::string partial = pch + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     TerminalFormatter::printCompile("Precompiling the PyCPP runtime header (once per compiler version)...");
     std::vector<std::string> output;
-    const int code = CompilerBackend::runCapture(CompilerBackend::buildPchCommand(compiler, header, partial, opt.buildOnly), output);
+    const int code = CompilerBackend::runCapture(CompilerBackend::buildPchCommand(compiler, header, partial, opt.buildOnly, opt.debug), output);
     if (code != 0 || !fs::exists(partial, ec)) {
         fs::remove(partial, ec);
         TerminalFormatter::printInfo("Could not precompile the runtime header; building without it");
@@ -684,6 +686,50 @@ static std::vector<std::string> collectLibraries(const FrontEnd& fe, const Optio
     return libs;
 }
 
+// ---- pycpp debug: open the program in a debugger ----
+
+static bool commandExists(const std::string& command) {
+    std::vector<std::string> ignored;
+    return CompilerBackend::runCapture(command + " --version", ignored) == 0;
+}
+
+// The generated C++ carries #line directives, so the debugger shows .pycpp files and lines:
+// `break main.pycpp:12` works and stepping goes through the PyCPP source.
+// Returns the debugger's exit code, or -1 if no debugger could be started.
+static int launchDebugger(CompilerKind compiler, const std::string& exeFile) {
+    std::string command;
+    std::string tool;
+    if (const char* custom = std::getenv("PYCPP_DEBUGGER"); custom && *custom) {
+        tool = custom;
+    }
+    else if (CompilerBackend::resolve(compiler) == CompilerKind::Msvc) {
+        tool = "devenv /debugexe";   // Visual Studio
+    }
+    else {
+        const bool clang = CompilerBackend::resolve(compiler) == CompilerKind::Clang;
+        const char* first = clang ? "lldb" : "gdb";
+        const char* second = clang ? "gdb" : "lldb";
+        if (commandExists(first)) tool = first;
+        else if (commandExists(second)) tool = second;
+    }
+    if (tool.empty()) {
+        TerminalFormatter::printError("E0303", "no debugger found (gdb or lldb)",
+            "install gdb or lldb, or name one with PYCPP_DEBUGGER; the program was built with debug information: " +
+            exeFile);
+        return -1;
+    }
+    const bool lldb = tool.find("lldb") != std::string::npos;
+    const bool gdb = tool.find("gdb") != std::string::npos;
+    command = tool + (gdb ? " -q " : " ") + CompilerBackend::quote(exeFile);
+    TerminalFormatter::printInfo("Debugging " + fs::path(exeFile).filename().string() + " with " + tool);
+    if (gdb || lldb)
+        TerminalFormatter::printInfo(std::string("Stop at a line with `") + (lldb ? "b" : "break") +
+            " main.pycpp:12`, then `run`; `next`, `step`, `print name` and `bt` work on PyCPP lines and names");
+    pycpp::flushDiagnostics();
+    std::cout.flush();
+    return CompilerBackend::runInteractive(command);
+}
+
 // Compile (only what changed), link and run. Returns true when the program was built
 // (and, unless --build, started).
 static bool buildAndRun(const Options& opt, CompilerKind compiler, const std::vector<std::string>& cppFiles,
@@ -708,6 +754,7 @@ static bool buildAndRun(const Options& opt, CompilerKind compiler, const std::ve
     if (!opt.linkerFlags.empty()) request.linkerFlags += (request.linkerFlags.empty() ? "" : " ") + opt.linkerFlags;
     if (!request.linkerFlags.empty()) TerminalFormatter::printInfo("Linking with: " + request.linkerFlags);
     request.optimize = opt.buildOnly;
+    request.debug = opt.debug;
     request.jobs = opt.jobs ? opt.jobs : std::max(1u, std::thread::hardware_concurrency());
     request.pch = prepareRuntimePch(opt, compiler, tempDir);
 
@@ -716,7 +763,7 @@ static bool buildAndRun(const Options& opt, CompilerKind compiler, const std::ve
     size_t reused = 0;
     auto planUnits = [&](bool force) {
         const std::string flags = CompilerBackend::buildObjectCommand(compiler, "<in>", "<out>", "<dir>",
-                                                                      opt.buildOnly, request.pch);
+                                                                      opt.buildOnly, request.pch, opt.debug);
         hashes.clear();
         reused = 0;
         const std::vector<BuildUnit> previous = request.units;
@@ -803,6 +850,11 @@ static bool buildAndRun(const Options& opt, CompilerKind compiler, const std::ve
     if (opt.buildOnly) {
         TerminalFormatter::printResult("Built " + exeFile);
         return true;
+    }
+
+    if (opt.launchDebugger) {
+        g_programExitCode = launchDebugger(compiler, exeFile);
+        return g_programExitCode >= 0;
     }
 
     TerminalFormatter::printRunning(exeFile);
@@ -929,6 +981,7 @@ void printUsage(const std::string& programName) {
     std::cout << "PyCPP Compiler - Compile PyCPP code to C++\n\n";
     std::cout << "Usage: " << programName << " <input_file.pycpp> [options]\n";
     std::cout << "       " << programName << " check <input_file.pycpp> [options]   (analyse only, no C++ build)\n";
+    std::cout << "       " << programName << " debug <input_file.pycpp> [options]   (build with -g, open in gdb/lldb)\n";
     std::cout << "       " << programName << " --explain <code>                     (describe a diagnostic, e.g. E0101)\n\n";
     std::cout << "Options:\n";
     std::cout << "  -o <output>      Specify output base name (without extension)\n";
@@ -936,6 +989,7 @@ void printUsage(const std::string& programName) {
     std::cout << "  -v, --verbose    Enable verbose output\n";
     std::cout << "  --keep-temp      Keep temporary compilation files\n";
     std::cout << "  -b, --build      Build an optimized executable next to the source, don't run it\n";
+    std::cout << "  -g, --debug      Build with debug information (debuggers show the .pycpp lines)\n";
     std::cout << "  --no-compile     Only generate .h and .cpp files, don't compile\n";
     std::cout << "  --no-line-directives  Omit #line directives from generated C++\n";
     std::cout << "  --single-file    Compile only the specified file (no auto-deps)\n";
@@ -987,6 +1041,7 @@ static int runPycpp(int argc, char* argv[]) {
     Options opt;
     int first = 1;
     if (std::string(argv[1]) == "check") { opt.checkOnly = true; first = 2; }
+    else if (std::string(argv[1]) == "debug") { opt.debug = opt.launchDebugger = true; first = 2; }
 
     // value of `--name value` or `--name=value`
     auto valueOf = [&](int& i, const std::string& arg, const std::string& name, std::string& out) {
@@ -1020,6 +1075,7 @@ static int runPycpp(int argc, char* argv[]) {
         }
         else if (arg == "--keep-temp") opt.keepTemp = true;
         else if (arg == "-b" || arg == "--build") opt.buildOnly = true;
+        else if (arg == "-g" || arg == "--debug") opt.debug = true;
         else if (arg == "--no-compile") opt.noCompile = true;
         else if (arg == "--no-line-directives") opt.noLineDirectives = true;
         else if (arg == "--single-file") opt.singleFile = true;
@@ -1077,7 +1133,7 @@ static int runPycpp(int argc, char* argv[]) {
         else if (!arg.empty() && arg[0] == '-') {
             static const std::vector<std::string> known_options = { "-h", "--help", "-v", "--verbose", "--keep-temp",
                 "-b", "--build", "--no-compile", "--no-line-directives", "--single-file", "--compiler", "--linker-flags", "-I", "-o",
-                "--check", "--watch", "--error-format", "--jobs", "--no-cache", "--no-pch", "--no-auto-link", "--explain" };
+                "--check", "--watch", "--error-format", "--jobs", "--no-cache", "--no-pch", "--no-auto-link", "--debug", "--explain" };
             const std::string guess = pycpp::closestMatch(arg, known_options);
             TerminalFormatter::printError("E0301", "unknown option '" + arg + "'",
                 guess.empty() ? std::string("run `pycpp --help` to list the available options")

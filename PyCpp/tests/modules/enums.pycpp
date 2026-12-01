@@ -1,0 +1,55 @@
+# expect-exit: 0
+# expect-stdout: State.MENU Direction.UP
+# expect-stdout: State.PAUSED PAUSED 3 True
+# expect-stdout: State.PAUSED True State.PLAYING RIGHT
+# expect-stdout: UP 0 Direction.DOWN; DOWN 1 Direction.UP; LEFT 10 Direction.UP; RIGHT 11 Direction.UP; 
+# expect-stdout: 2 2 10 Direction.RIGHT
+# expect-stdout: 7 is not a valid State
+# expect-no-stderr: warning
+# enum: printing (Direction.UP), .name/.value, aliases, Direction(11), `for d in Direction`,
+# match/case, members and dict keys, an enum imported from another module, ValueError.
+from lib.directions import Direction
+
+enum State:
+    MENU = 1
+    PLAYING
+    PAUSED
+    STOPPED = 3
+
+class Game:
+    def __init__(self):
+        self.state: State = State.MENU
+        self.facing: Direction = Direction.UP
+
+    def step(self) -> void:
+        match self.state:
+            case State.MENU:
+                self.state = State.PLAYING
+            case State.PLAYING:
+                self.state = State.PAUSED
+            case _:
+                self.state = State.MENU
+
+def opposite(d: Direction) -> Direction:
+    if d == Direction.UP:
+        return Direction.DOWN
+    return Direction.UP
+
+def main() -> int:
+    g = Game()
+    print(g.state, g.facing)
+    g.step()
+    g.step()
+    print(g.state, g.state.name, g.state.value, g.state == State.PAUSED)
+    print(State.STOPPED, State.STOPPED == State.PAUSED, State(2), Direction(11).name)
+    for d in Direction:
+        print(d.name, d.value, opposite(d), end="; ")
+    print()
+    counts = {State.MENU: 0}
+    counts[State.PLAYING] = 2
+    print(len(counts), counts[State.PLAYING], int(Direction.LEFT), f"{Direction.RIGHT}")
+    try:
+        print(State(7))
+    except ValueError as e:
+        print(e)
+    return 0

@@ -52,6 +52,7 @@ class SliceExpr;
 class DelStmt;
 class ChainedComparison;
 class LinkStmt;
+class EnumDef;
 
 // Base AST Node
 class ASTNode {
@@ -218,6 +219,7 @@ class MemberAccess : public Expr {
 public:
     std::unique_ptr<Expr> object;
     std::string member;
+    bool enum_property = false;   // d.name / d.value on an enum value (set by the analyzer)
     MemberAccess(std::unique_ptr<Expr> obj, const std::string& mem, int ln, int col);
     void accept(ASTVisitor& visitor) override;
 };
@@ -421,6 +423,18 @@ class StructDef : public Stmt {
 public:
     std::string name;
     std::vector<std::unique_ptr<VarDecl>> fields;
+    std::vector<std::unique_ptr<FunctionDef>> methods;   // no __init__: a struct is filled field by field
+    void accept(ASTVisitor& visitor) override;
+};
+
+// enum Direction:
+//     UP
+//     DOWN = 5        (members without a value follow the previous one; the first is 0)
+class EnumDef : public Stmt {
+public:
+    std::string name;
+    std::vector<std::string> members;
+    std::vector<long long> values;   // the value of each member (filled in by the parser)
     void accept(ASTVisitor& visitor) override;
 };
 
@@ -614,6 +628,7 @@ public:
     virtual void visit(SliceExpr&) {}
     virtual void visit(ChainedComparison&) {}
     virtual void visit(LinkStmt&) {}
+    virtual void visit(EnumDef&) {}
     virtual void visit(DelStmt&) {}
 };
 

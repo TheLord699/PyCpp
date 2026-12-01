@@ -18,6 +18,7 @@ bool isInheritedMember(const std::string& class_name, const std::string& member)
 bool hasSubclasses(const std::string& class_name);
 bool hasMember(const std::string& class_name, const std::string& member);   // own or inherited
 void resetClassRegistry();   // forget every class (used by --watch between runs)
+bool isEnum(const std::string& name);   // an `enum` of any module
 bool& lineDirectives();   // [fix2] emit #line so C++ errors point at the .pycpp source
 // [fix.py] declared type of a member (searches base classes); nullptr when unknown
 Type* memberType(const std::string& class_name, const std::string& member);
@@ -41,6 +42,7 @@ private:
     int defer_counter = 0, match_counter = 0, unpack_counter = 0;
     bool class_is_polymorphic = false;
     bool subscript_write = false;   // the subscript being generated is the target of a plain '='
+    bool subscript_update = false;  // the subscript is the target of x[i] += v (read, then write)
 
     // Builtins such as sorted()/enumerate()/input() expand to immediately-invoked
     // lambdas. Inside a function they must capture locals; at namespace scope a
@@ -70,7 +72,10 @@ private:
     std::string moduleNamespaceOf(Expr* expr);   // C++ namespace of the module an expression names
     std::string exprToString(Expr* expr);
     void generateSliceBounds(SliceExpr* slice);
+    void generateOperatorMethods(const std::string& type_name, const std::vector<std::unique_ptr<FunctionDef>>& methods);
     void generateIterable(Expr* e);           // what a loop or builtin iterates over
+    std::string enumTypeOf(Expr* e);
+    std::string cppTypeText(const std::string& type);
     std::string iterableToString(Expr* e);
     bool usesSelf(Expr* expr);
     void generateTemplateHeader(const std::vector<std::string>& params);
@@ -142,6 +147,7 @@ public:
     void visit(UseStmt& node) override;
     void visit(DeferStmt& node) override;
     void visit(DelStmt& node) override;
+    void visit(EnumDef& node) override;
     void visit(MatchStmt& node) override;
     void visit(TryStmt& node) override;
     void visit(RaiseStmt& node) override;

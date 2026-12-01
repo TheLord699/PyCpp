@@ -30,7 +30,7 @@ def main() -> int:
     top: list[tuple[int, str]] = top_words(freq, 3)
     rank: int = 1
     for count, word in top:
-        bar: str = "#" * count
+        bar: str = "".join(["#" for _ in range(count)])
         print(f"{rank}. {word:<6} {bar}")
         rank += 1
 

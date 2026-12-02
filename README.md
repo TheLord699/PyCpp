@@ -273,7 +273,7 @@ Supported types:
 | `bool`   | `bool`         |
 | `char`   | `char`         |
 | `str`    | `std::string`  |
-| `void`   | `void` (return type; the default when `->` is left off) |
+| `void`   | `void`         |
 
 `float` is a 32-bit C++ `float`, and a float literal assigned without a type (`ratio = 0.5`) makes a `float`. Use `double` (or `f64`) when you need Python's 64-bit precision: `ratio: double = 0.1`.
 

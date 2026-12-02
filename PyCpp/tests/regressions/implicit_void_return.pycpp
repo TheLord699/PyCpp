@@ -1,0 +1,31 @@
+# expect-exit: 0
+# expect-stdout: hi
+# expect-stdout: 7
+# expect-stdout: explicit
+# expect-no-stderr: warning
+# expect-no-stderr: error
+# A function or method with no '->' returns void; '-> void' and '-> None' still work.
+class Counter:
+    def __init__(self):
+        self.n: int = 0
+
+    def bump(self, k: int):
+        self.n += k
+
+def greet(name: str):
+    print(name)
+
+def declared_void() -> void:
+    print("explicit")
+
+def also_explicit() -> None:
+    pass
+
+def main() -> int:
+    greet("hi")
+    c = Counter()
+    c.bump(7)
+    print(c.n)
+    declared_void()
+    also_explicit()
+    return 0

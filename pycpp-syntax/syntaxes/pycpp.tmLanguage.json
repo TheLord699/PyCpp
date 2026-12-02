@@ -49,6 +49,9 @@
       "include": "#self"
     },
     {
+      "include": "#return-arrow"
+    },
+    {
       "include": "#operators"
     },
     {
@@ -455,6 +458,14 @@
         {
           "name": "punctuation.section.block.end.pycpp",
           "match": "\\}"
+        }
+      ]
+    },
+    "return-arrow": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.pycpp",
+          "match": "->"
         }
       ]
     }

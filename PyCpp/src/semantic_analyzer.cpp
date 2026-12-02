@@ -1976,7 +1976,7 @@ void SemanticAnalyzer::analyzeFunction(FunctionDef* func) {
         if (!current_function->has_return) {
             warning("W0003", "function '" + func->name + "' is declared to return " + friendlyType(declared_return) +
                     " but contains no 'return'", func->line, name_column,
-                    "add `return <value>`, or change the return type to `void`", static_cast<int>(func->name.size()));
+                    "add `return <value>`, or remove the '->' return type: a function without one returns nothing", static_cast<int>(func->name.size()));
         }
         else {
             pycpp::Diagnostic d;

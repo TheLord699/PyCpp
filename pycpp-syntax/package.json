@@ -2,7 +2,7 @@
   "name": "pycpp-syntax",
   "displayName": "PyCPP Syntax",
   "description": "Syntax highlighting and editor language support for PyCPP",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "publisher": "local",
   "engines": {
     "vscode": "^1.0.0"

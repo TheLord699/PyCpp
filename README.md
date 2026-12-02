@@ -173,7 +173,7 @@ It aims to feel familiar to Python developers while maintaining predictable C++ 
 
 Supported syntax:
 
-- `def` — functions.
+- `def` — functions. The return type is optional: a function without `-> T` returns nothing, exactly as if it were written `-> void` (`-> void` and `-> None` stay valid, just unnecessary).
 - `class` — classes.
 - `struct` — data structures.
 - `if`, `elif`, `else` — conditional statements.
@@ -273,7 +273,7 @@ Supported types:
 | `bool`   | `bool`         |
 | `char`   | `char`         |
 | `str`    | `std::string`  |
-| `void`   | `void` (return type) |
+| `void`   | `void` (return type; the default when `->` is left off) |
 
 `float` is a 32-bit C++ `float`, and a float literal assigned without a type (`ratio = 0.5`) makes a `float`. Use `double` (or `f64`) when you need Python's 64-bit precision: `ratio: double = 0.1`.
 
@@ -751,6 +751,7 @@ Notes:
 - Typed `self.x: T` assignments in `__init__` become class members, and are initialised in the constructor's initializer list rather than assigned in its body.
 - A `str`, list or dict parameter taken by value is moved into the member (`std::move`) when `__init__` does not use it again, so constructing a `Player` costs no extra string copy.
 - `self.x = <any expression>` in `__init__` declares the member with the type of that expression (`self.pos = Vec2(0, 0)`). An empty collection or `None` says nothing about the type, so it needs one: `self.items: list[int] = []`, `self.target: *Enemy = None` (error E0114 otherwise).
+- Leaving the return type off (`def damage(self, amount: int):`) is the same as `-> void`. Writing `-> void` is optional. Returning a value from such a function is error E0105.
 - `def main():` without a return type is fine: it becomes `int main()` and returns 0.
 - Class members are `public` by default, matching Python's attribute access.
 - `print()` writes `'\n'` rather than `std::endl`, so it doesn't force a flush on every call. `pycpp::to_str` formats values the way Python prints them (`True`, `3.0`, `[1, 2]`).

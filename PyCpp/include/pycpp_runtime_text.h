@@ -1782,7 +1782,7 @@ decltype(auto) py_discard(T&& obj, A&&... args) {
 // The argument may be any collection (Python accepts any iterable); the result is a set.
 // (No member fallback for these: `union` is a C++ keyword.)
 template<class T, class B>
-auto py_union(const T& a, const B& b) {
+auto py_union_(const T& a, const B& b) {
     static_assert(is_set_v<T>, "union() needs a set");
     plain_t<T> out(a);
     out.insert(std::begin(b), std::end(b));

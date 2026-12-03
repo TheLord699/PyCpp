@@ -1,4 +1,5 @@
 #include "../include/lexer.h"
+#include "../include/cpp_keywords.h"
 #include <cctype>
 #include <unordered_map>
 
@@ -377,7 +378,8 @@ Token Lexer::readIdentifier() {
         return Token(it->second, identifier, start_line, start_column);
     }
 
-    return Token(TokenType::IDENTIFIER, identifier, start_line, start_column);
+    // new, delete, default, switch, ... are ordinary names in PyCPP: `new_` in the C++
+    return Token(TokenType::IDENTIFIER, pycpp::mangleKeyword(identifier), start_line, start_column);
 }
 
 Token Lexer::readOperator() {

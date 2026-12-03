@@ -62,7 +62,7 @@ inline const std::vector<BuiltinMethod>& builtinMethods() {
         {Receiver::Set, "add", 1, 1, "void"},         {Receiver::Set, "remove", 1, 1, "void"},
         {Receiver::Set, "discard", 1, 1, "void"},     {Receiver::Set, "clear", 0, 0, "void"},
         {Receiver::Set, "copy", 0, 0, "same"},
-        {Receiver::Set, "union", 1, 1, "same"},       {Receiver::Set, "intersection", 1, 1, "same"},
+        {Receiver::Set, "union_", 1, 1, "same"},       {Receiver::Set, "intersection", 1, 1, "same"},
         {Receiver::Set, "difference", 1, 1, "same"},  {Receiver::Set, "symmetric_difference", 1, 1, "same"},
         {Receiver::Set, "issubset", 1, 1, "bool"},    {Receiver::Set, "issuperset", 1, 1, "bool"},
         {Receiver::Set, "isdisjoint", 1, 1, "bool"},  {Receiver::Set, "update", 1, 1, "void"},

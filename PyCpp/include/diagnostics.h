@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 #include "error_codes.h"
+#include "cpp_keywords.h"
 #ifdef _WIN32
 #include <io.h>
 #define PYCPP_ISATTY _isatty
@@ -331,7 +332,23 @@ inline std::vector<Diagnostic>& pendingDiagnostics() { static std::vector<Diagno
 
 inline void emit(const Diagnostic& diagnostic) {
     Diagnostic d = diagnostic;
+    d.message = unmangleInText(d.message);   // 'new_' -> 'new'
+    d.label = unmangleInText(d.label);
+    d.hint = unmangleInText(d.hint);
+    for (auto& note : d.notes) note = unmangleInText(note);
     if (d.file.empty() && d.line > 0) d.file = source().name;
+    if (d.line > 0 && d.length > 1) {   // a caret sized by the renamed length is one too long (new_ vs new)
+        const auto& src = d.snippet_lines.empty() ? linesOf(d.file) : d.snippet_lines;
+        if (d.line <= static_cast<int>(src.size())) {
+            const std::string& text = src[d.line - 1];
+            const size_t start = d.column > 0 ? static_cast<size_t>(d.column - 1) : 0;
+            size_t end = start;
+            while (end < text.size() && isIdentChar(text[end])) ++end;
+            if (end > start && isKeywordFamily(text.substr(start, end - start)) &&
+                d.length == static_cast<int>(end - start) + 1)
+                d.length -= 1;
+        }
+    }
     if (isAllowed(d)) return;
     for (const auto& seen : pendingDiagnostics())       // the same problem found twice
         if (seen.severity == d.severity && seen.file == d.file && seen.line == d.line &&

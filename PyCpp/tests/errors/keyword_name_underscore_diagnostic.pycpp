@@ -1,0 +1,7 @@
+# expect-exit: 1
+# expect-stderr: error[E0101]: cannot find 'new_' in this scope
+# expect-no-stderr: 'new__'
+# `new_` is emitted as new__; the message still says new_.
+def main() -> int:
+    print(new_)
+    return 0

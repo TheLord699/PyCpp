@@ -2942,7 +2942,7 @@ void CodeGenerator::generateExpression(Expr* expr) {
             const bool count_first = bin_op->seq_op == "rrepeat";
             if (bin_op->seq_op == "set") {
                 static const std::map<std::string, std::string> names = {
-                    {"&", "intersection"}, {"|", "union"}, {"-", "difference"}, {"^", "symmetric_difference"},
+                    {"&", "intersection"}, {"|", "union_"}, {"-", "difference"}, {"^", "symmetric_difference"},
                     {"<=", "issubset"}, {">=", "issuperset"}, {"<", "is_proper_subset"}, {">", "is_proper_superset"} };
                 output << "pycpp::py_" << names.at(bin_op->op) << "(";
                 generateExpression(bin_op->left.get());

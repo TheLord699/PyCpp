@@ -281,7 +281,7 @@
         },
         {
           "name": "storage.modifier.pycpp",
-          "match": "\\b(const|constexpr|static|mutable|typename|template)\\b"
+          "match": "\\b(const|constexpr|typename|template)\\b"
         }
       ]
     },

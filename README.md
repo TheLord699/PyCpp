@@ -249,7 +249,9 @@ Besides Python's keywords, these words are reserved and cannot be used as variab
 
 Names of built-in functions (`len`, `max`, `log`, `read`, `format`, `id`, `move`, `box`, ...) are **not** reserved: they can be used for variables (local or module-level), parameters, functions and methods; the user's definition then hides the built-in, as in Python. `enum` and `link` are only keywords where they start an enum or a link line.
 
-Avoid naming a variable after a C++ keyword that is not reserved above (`new`, `delete`, `default`, `switch`, `union`, `this`, `register`, ...): PyCPP does not rename it yet, so the generated C++ does not compile.
+C++ keywords that PyCPP does not reserve (`new`, `delete`, `default`, `switch`, `union`, `register`, `explicit`, `namespace`, `static`, `public`, ...) can be used as names for variables, parameters, functions, methods, members, classes and enum members. The generated C++ spells them with a trailing underscore (`new_`), and error messages show the name you wrote. A name that already looks like that (`new_`) is fine too: it is emitted as `new__`, so two different names never become the same C++ name.
+
+A few C++ words are passed through to C++ as they are and cannot be names: `this`, `const`, `enum` (outside of an enum declaration it is rarely useful), `true`, `false`, `nullptr`, `long`, `short`, `signed`, `unsigned`, `volatile`, `sizeof`, `decltype`, `typeid`, `noexcept` and the `*_cast` words.
 
 # **3. Type System**
 

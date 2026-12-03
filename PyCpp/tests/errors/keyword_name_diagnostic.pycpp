@@ -1,0 +1,7 @@
+# expect-exit: 1
+# expect-stderr: error[E0101]: cannot find 'delete' in this scope
+# expect-no-stderr: 'delete_'
+# A C++-keyword name is shown as written, not as the renamed C++ identifier.
+def main() -> int:
+    print(delete)
+    return 0

@@ -1819,12 +1819,12 @@ std::string PyCppParser::parseModulePath() {
     if (atEnd() || !isWordToken(peek()))
         throw std::runtime_error("Expected module name at line " +
             std::to_string(peek().line) + ":" + std::to_string(peek().column));
-    std::string path = advance().value;
+    std::string path = pycpp::unmangleKeyword(advance().value);   // import default -> default.pycpp
     while (check(TokenType::DOT)) {
         advance();
         if (atEnd() || !isWordToken(peek()))
             throw std::runtime_error("Expected a name after '.' in module path");
-        path += "." + advance().value;
+        path += "." + pycpp::unmangleKeyword(advance().value);
     }
     return path;
 }

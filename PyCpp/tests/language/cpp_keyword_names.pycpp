@@ -1,0 +1,28 @@
+# expect-exit: 0
+# expect-stdout: 1 2 5 0
+# expect-stdout: 5 default
+# expect-no-stderr: error
+# expect-no-stderr: warning
+# C++ keywords (new, delete, default, switch, explicit, union, register, namespace, static,
+# virtual) work as names: parameters, members, methods, functions, locals and loop variables.
+class Widget:
+    def __init__(self, new: int, delete: int):
+        self.new: int = new
+        self.delete: int = delete
+        self.default: str = "default"
+
+    def switch(self) -> int:
+        return self.new + self.delete
+
+def explicit(union: int) -> int:
+    register: int = union + 1
+    return register
+
+def main() -> int:
+    namespace: int = 1
+    static: int = explicit(namespace)
+    w = Widget(2, 3)
+    for virtual in range(1):
+        print(namespace, static, w.switch(), virtual)
+    print(w.new + w.delete, w.default)
+    return 0

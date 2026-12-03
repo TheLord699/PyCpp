@@ -1,0 +1,15 @@
+# expect-exit: 0
+# expect-stdout: 10 20 30 60
+# expect-stdout: {1, 2, 3} True
+# expect-no-stderr: error
+# new, new_ and new__ are three different names (they used to share one C++ name), and the
+# Python set method union() still works although `union` is a C++ keyword.
+def main() -> int:
+    new: int = 10
+    new_: int = 20
+    new__: int = 30
+    print(new, new_, new__, new + new_ + new__)
+    a = {1, 2}
+    b = {2, 3}
+    print(a.union(b), a.issubset(a.union(b)))
+    return 0

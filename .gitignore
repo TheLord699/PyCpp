@@ -147,6 +147,8 @@ test_logs
 # Never track PyCpp temp directories
 temp/
 
+mission.txt
+
 # Ignore compiled executables
 *.exe
 

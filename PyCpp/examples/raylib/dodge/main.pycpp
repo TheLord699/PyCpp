@@ -1,4 +1,5 @@
 use <raylib.h>
+link "raylib"
 
 from gfx import GameWindow, DrawFrame, draw_text
 from player import Player

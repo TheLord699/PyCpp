@@ -1,4 +1,6 @@
 use <raylib.h>
+link "raylib"
+
 from gfx import GameWindow, DrawFrame, draw_text
 
 # The smallest raylib program: no CloseWindow()/EndDrawing() anywhere, RAII does it.

@@ -1,4 +1,6 @@
 use <raylib.h>
+link "raylib"
+
 from player import Player
 
 class Enemy:

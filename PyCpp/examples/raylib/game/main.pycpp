@@ -1,4 +1,6 @@
 use <raylib.h>
+link "raylib"
+
 from gfx import GameWindow, DrawFrame, draw_text
 from vec2 import Vec2
 from player import Player

@@ -1,4 +1,5 @@
 use <raylib.h>
+link "raylib"
 
 # RAII helpers shared by the raylib examples.
 #   GameWindow  opens the window when created and closes it when it goes out of scope.

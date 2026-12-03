@@ -1,4 +1,5 @@
 use <raylib.h>
+link "raylib"
 
 constexpr CELL_SIZE: int = 25
 constexpr COLS: int = 32

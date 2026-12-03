@@ -1,4 +1,6 @@
 use <raylib.h>
+link "raylib"
+
 from vec2 import Vec2
 
 class Entity:

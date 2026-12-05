@@ -6,63 +6,26 @@
     "pycpp"
   ],
   "patterns": [
-    {
-      "include": "#comments"
-    },
-    {
-      "include": "#f-strings"
-    },
-    {
-      "include": "#strings"
-    },
-    {
-      "include": "#header-imports"
-    },
-    {
-      "include": "#link-directives"
-    },
-    {
-      "include": "#definitions"
-    },
-    {
-      "include": "#compile-time"
-    },
-    {
-      "include": "#keywords"
-    },
-    {
-      "include": "#exceptions"
-    },
-    {
-      "include": "#builtins"
-    },
-    {
-      "include": "#types"
-    },
-    {
-      "include": "#constants"
-    },
-    {
-      "include": "#numbers"
-    },
-    {
-      "include": "#self"
-    },
-    {
-      "include": "#return-arrow"
-    },
-    {
-      "include": "#operators"
-    },
-    {
-      "include": "#function-calls"
-    },
-    {
-      "include": "#attributes"
-    },
-    {
-      "include": "#brackets"
-    }
+    { "include": "#comments" },
+    { "include": "#decorators" },
+    { "include": "#f-strings" },
+    { "include": "#strings" },
+    { "include": "#header-imports" },
+    { "include": "#link-directives" },
+    { "include": "#definitions" },
+    { "include": "#compile-time" },
+    { "include": "#keywords" },
+    { "include": "#exceptions" },
+    { "include": "#builtins" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#self" },
+    { "include": "#return-arrow" },
+    { "include": "#operators" },
+    { "include": "#function-calls" },
+    { "include": "#attributes" },
+    { "include": "#brackets" }
   ],
   "repository": {
     "comments": {
@@ -73,6 +36,26 @@
         }
       ]
     },
+    "decorators": {
+      "patterns": [
+        {
+          "name": "meta.decorator.pycpp",
+          "match": "^\\s*(@)(dataclass|final|override|abstractmethod|staticmethod|classmethod|property)\\b",
+          "captures": {
+            "1": { "name": "punctuation.decorator.pycpp" },
+            "2": { "name": "entity.name.function.decorator.pycpp" }
+          }
+        },
+        {
+          "name": "meta.decorator.invalid.pycpp",
+          "match": "^\\s*(@)([a-zA-Z_][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.decorator.pycpp" },
+            "2": { "name": "entity.name.function.decorator.pycpp.invalid" }
+          }
+        }
+      ]
+    },
     "f-strings": {
       "patterns": [
         {
@@ -80,13 +63,8 @@
           "begin": "(?i)\\bf\"",
           "end": "\"",
           "patterns": [
-            {
-              "name": "constant.character.escape.pycpp",
-              "match": "\\\\."
-            },
-            {
-              "include": "#interpolation"
-            }
+            { "name": "constant.character.escape.pycpp", "match": "\\\\." },
+            { "include": "#interpolation" }
           ]
         },
         {
@@ -94,13 +72,8 @@
           "begin": "(?i)\\bf'",
           "end": "'",
           "patterns": [
-            {
-              "name": "constant.character.escape.pycpp",
-              "match": "\\\\."
-            },
-            {
-              "include": "#interpolation"
-            }
+            { "name": "constant.character.escape.pycpp", "match": "\\\\." },
+            { "include": "#interpolation" }
           ]
         }
       ]
@@ -111,24 +84,18 @@
           "name": "meta.interpolation.pycpp",
           "begin": "\\{",
           "beginCaptures": {
-            "0": {
-              "name": "punctuation.section.interpolation.begin.pycpp"
-            }
+            "0": { "name": "punctuation.section.interpolation.begin.pycpp" }
           },
           "end": "\\}",
           "endCaptures": {
-            "0": {
-              "name": "punctuation.section.interpolation.end.pycpp"
-            }
+            "0": { "name": "punctuation.section.interpolation.end.pycpp" }
           },
           "patterns": [
             {
               "name": "keyword.operator.format-spec.pycpp",
               "match": "[=!](?=[rs])|:(?=[^}]*)"
             },
-            {
-              "include": "$self"
-            }
+            { "include": "$self" }
           ]
         },
         {
@@ -144,10 +111,7 @@
           "begin": "\"",
           "end": "\"",
           "patterns": [
-            {
-              "name": "constant.character.escape.pycpp",
-              "match": "\\\\."
-            }
+            { "name": "constant.character.escape.pycpp", "match": "\\\\." }
           ]
         },
         {
@@ -155,10 +119,7 @@
           "begin": "'",
           "end": "'",
           "patterns": [
-            {
-              "name": "constant.character.escape.pycpp",
-              "match": "\\\\."
-            }
+            { "name": "constant.character.escape.pycpp", "match": "\\\\." }
           ]
         }
       ]
@@ -169,18 +130,12 @@
           "name": "meta.preprocessor.include.pycpp",
           "begin": "\\b(use)\\s+(<)",
           "beginCaptures": {
-            "1": {
-              "name": "keyword.control.import.pycpp"
-            },
-            "2": {
-              "name": "punctuation.definition.string.begin.pycpp"
-            }
+            "1": { "name": "keyword.control.import.pycpp" },
+            "2": { "name": "punctuation.definition.string.begin.pycpp" }
           },
           "end": ">",
           "endCaptures": {
-            "0": {
-              "name": "punctuation.definition.string.end.pycpp"
-            }
+            "0": { "name": "punctuation.definition.string.end.pycpp" }
           },
           "patterns": [
             {
@@ -197,14 +152,14 @@
           "name": "meta.link.pycpp",
           "begin": "^\\s*(link)\\s+(?=\")",
           "beginCaptures": {
-            "1": {
-              "name": "keyword.control.link.pycpp"
-            }
+            "1": { "name": "keyword.control.link.pycpp" }
           },
           "end": "(?=$)",
           "patterns": [
+            { "include": "#strings" },
             {
-              "include": "#strings"
+              "name": "constant.language.platform.pycpp",
+              "match": "\\b(windows|linux|macos)\\b"
             }
           ]
         }
@@ -216,51 +171,33 @@
           "name": "meta.function.pycpp",
           "match": "\\b(def)\\s+([a-zA-Z_][a-zA-Z0-9_]*)",
           "captures": {
-            "1": {
-              "name": "storage.type.function.pycpp"
-            },
-            "2": {
-              "name": "entity.name.function.pycpp"
-            }
+            "1": { "name": "storage.type.function.pycpp" },
+            "2": { "name": "entity.name.function.pycpp" }
           }
         },
         {
           "name": "meta.class.pycpp",
           "match": "\\b(class)\\s+([a-zA-Z_][a-zA-Z0-9_]*)",
           "captures": {
-            "1": {
-              "name": "storage.type.class.pycpp"
-            },
-            "2": {
-              "name": "entity.name.type.class.pycpp"
-            }
+            "1": { "name": "storage.type.class.pycpp" },
+            "2": { "name": "entity.name.type.class.pycpp" }
           }
         },
         {
           "name": "meta.struct.pycpp",
           "match": "\\b(struct)\\s+([a-zA-Z_][a-zA-Z0-9_]*)",
           "captures": {
-            "1": {
-              "name": "storage.type.struct.pycpp"
-            },
-            "2": {
-              "name": "entity.name.type.struct.pycpp"
-            }
+            "1": { "name": "storage.type.struct.pycpp" },
+            "2": { "name": "entity.name.type.struct.pycpp" }
           }
         },
         {
           "name": "meta.enum.pycpp",
           "match": "\\b(enum)(?:\\s+(class))?\\s+([a-zA-Z_][a-zA-Z0-9_]*)",
           "captures": {
-            "1": {
-              "name": "storage.type.enum.pycpp"
-            },
-            "2": {
-              "name": "storage.modifier.enum.pycpp"
-            },
-            "3": {
-              "name": "entity.name.type.enum.pycpp"
-            }
+            "1": { "name": "storage.type.enum.pycpp" },
+            "2": { "name": "storage.modifier.enum.pycpp" },
+            "3": { "name": "entity.name.type.enum.pycpp" }
           }
         }
       ]
@@ -271,12 +208,8 @@
           "name": "meta.constant.pycpp",
           "match": "\\b(constexpr)\\s+([A-Z_a-z][A-Z_a-z0-9]*)",
           "captures": {
-            "1": {
-              "name": "storage.modifier.pycpp"
-            },
-            "2": {
-              "name": "variable.other.constant.pycpp"
-            }
+            "1": { "name": "storage.modifier.pycpp" },
+            "2": { "name": "variable.other.constant.pycpp" }
           }
         },
         {
@@ -308,6 +241,18 @@
           "match": "\\b(assert|del|lambda|super)\\b"
         },
         {
+          "name": "keyword.control.async.pycpp",
+          "match": "\\b(async|await)\\b"
+        },
+        {
+          "name": "keyword.control.yield.pycpp",
+          "match": "\\byield\\b"
+        },
+        {
+          "name": "keyword.other.reserved.pycpp",
+          "match": "\\b(global|nonlocal)\\b"
+        },
+        {
           "name": "storage.type.primitive.pycpp",
           "match": "\\b(void|auto|char|wchar_t|short|long|signed|unsigned|int|float|double|bool)\\b"
         }
@@ -331,12 +276,8 @@
           "name": "support.function.builtin.pycpp",
           "match": "\\b(mem)\\.(alloc|free)\\b",
           "captures": {
-            "1": {
-              "name": "variable.namespace.pycpp"
-            },
-            "2": {
-              "name": "support.function.pycpp"
-            }
+            "1": { "name": "variable.namespace.pycpp" },
+            "2": { "name": "support.function.pycpp" }
           }
         }
       ]
@@ -345,7 +286,7 @@
       "patterns": [
         {
           "name": "support.type.container.pycpp",
-          "match": "\\b(list|dict|set|tuple|vector|array|string|box|shared|weak)\\b(?=\\s*\\[)"
+          "match": "\\b(list|dict|set|tuple|vector|array|string|box|shared|weak|Iterator)\\b(?=\\s*\\[)"
         },
         {
           "name": "support.type.numeric.pycpp",
@@ -389,7 +330,7 @@
         },
         {
           "name": "variable.language.special.pycpp",
-          "match": "\\b(__init__|__del__|__str__|__enter__|__exit__|__add__|__sub__|__mul__|__truediv__|__floordiv__|__mod__|__eq__|__ne__|__lt__|__le__|__gt__|__ge__|__getitem__|__setitem__|__len__)\\b"
+          "match": "\\b(__init__|__del__|__str__|__repr__|__enter__|__exit__|__add__|__radd__|__iadd__|__sub__|__rsub__|__isub__|__mul__|__rmul__|__imul__|__truediv__|__rtruediv__|__itruediv__|__floordiv__|__rfloordiv__|__ifloordiv__|__mod__|__rmod__|__imod__|__pow__|__rpow__|__ipow__|__neg__|__pos__|__invert__|__and__|__rand__|__or__|__ror__|__xor__|__rxor__|__eq__|__ne__|__lt__|__le__|__gt__|__ge__|__getitem__|__setitem__|__len__|__contains__|__bool__|__call__|__hash__)\\b"
         }
       ]
     },

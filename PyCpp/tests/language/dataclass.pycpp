@@ -1,0 +1,22 @@
+# expect-exit: 0
+# expect-stdout: Point(x=1, y=0) True False
+# expect-stdout: User(name='ann', tags=['a', 'b'], age=30)
+@dataclass
+class Point:
+    x: int
+    y: int = 0
+
+@dataclass
+class User:
+    name: str
+    tags: list[str]
+    age: int = 30
+
+def main() -> int:
+    p = Point(1)
+    q = Point(1, 0)
+    r = Point(2)
+    print(p, p == q, p == r)
+    u = User("ann", ["a", "b"])
+    print(u)
+    return 0

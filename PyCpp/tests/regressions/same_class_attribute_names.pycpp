@@ -1,0 +1,14 @@
+# expect-exit: 0
+# expect-no-stderr: E0103
+# expect-stdout: 1 2
+class A:
+    count: int = 1
+
+class B:
+    count: int = 2
+
+def main() -> int:
+    a = A()
+    b = B()
+    print(a.count, b.count)
+    return 0

@@ -443,6 +443,24 @@ static bool isNegativeIntLiteral(Expr* e) {
     return false;
 }
 
+// Does the loop body rebind `name` (x = ..., x += ...)? A Python loop variable is rebound on
+// every iteration, so a variable the body assigns to must be a copy: neither the hidden loop
+// counter nor the list element itself.   (fix.py4:assigns-to-name)
+static bool assignsToName(const std::vector<std::unique_ptr<Stmt>>& body, const std::string& name) {
+    static const std::set<std::string> assign_ops = { "=", "+=", "-=", "*=", "/=", "//=", "%=", "**=",
+                                                      "&=", "|=", "^=", "<<=", ">>=" };
+    bool found = false;
+    for (auto& st : body)
+        pycpp::forEachExprInStmt(st.get(), [&](Expr* e) {
+            if (found) return;
+            auto b = dynamic_cast<BinaryOp*>(e);
+            if (!b || !assign_ops.count(b->op)) return;
+            auto id = dynamic_cast<Identifier*>(b->left.get());
+            if (id && id->name == name) found = true;
+        });
+    return found;
+}
+
 static Expr* keywordValue(CallExpr* call, const char* name) {
     for (auto& a : call->arguments)
         if (auto b = dynamic_cast<BinaryOp*>(a.get()); b && b->op == "=")
@@ -1429,8 +1447,25 @@ void CodeGenerator::generateFunction(FunctionDef* func) {
                 break;
             }
         }
-        if (!returns_void && !has_return) {
-            output << getIndent() << "return {};\n";
+        if (!returns_void && !has_return) {   // fix.py4:fallthrough-return
+            // `return {};` needs a default-constructible type. For anything else (a class whose
+            // __init__ takes arguments) the unreachable end of the function aborts instead.
+            static const std::set<std::string> defaultable_names = {
+                "int", "float", "double", "bool", "char", "std::string", "str", "int8_t", "int16_t", "int32_t",
+                "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "box", "shared", "weak" };
+            Type* rt = func->return_type.get();
+            bool defaultable = false;
+            if (dynamic_cast<ListType*>(rt) || dynamic_cast<DictType*>(rt) || dynamic_cast<PointerType*>(rt))
+                defaultable = true;
+            else if (auto bt = dynamic_cast<BasicType*>(rt))
+                defaultable = defaultable_names.count(bt->name) > 0 || pycpp::isEnum(bt->name);
+            if (defaultable && !rt->is_reference) {
+                output << getIndent() << "return {};\n";
+            }
+            else {
+                require("exit");   // <cstdlib>
+                output << getIndent() << "std::abort();\n";
+            }
         }
     }
 
@@ -3708,7 +3743,11 @@ void CodeGenerator::visit(WhileStmt& node) {
 // and step are evaluated once, before the loop starts.
 void CodeGenerator::generateRangeLoop(ForStmt& node, CallExpr* call) {
     auto& args = call->arguments;
-    const std::string var = node.var_name;
+    const std::string user_var = node.var_name;   // fix.py4:range-rebind
+    // `i += 10` inside `for i in range(...)` must not change the iteration, as in Python:
+    // the loop then counts with a hidden variable and `i` is a copy of it
+    const bool mutated = assignsToName(node.body, user_var);
+    const std::string var = mutated ? "pycpp_ctr_" + user_var : user_var;
 
     auto literalInt = [](Expr* e, long long& out) {
         if (auto lit = dynamic_cast<IntLiteral*>(e)) {
@@ -3766,7 +3805,8 @@ void CodeGenerator::generateRangeLoop(ForStmt& node, CallExpr* call) {
     output << getIndent() << "for (" << init << "; " << cond << "; " << incr << ") {\n";
     indent();
     pushScope();
-    declareVar(var, nullptr);
+    declareVar(user_var, nullptr);
+    if (mutated) output << getIndent() << "int " << user_var << " = " << var << ";\n";
     for (auto& stmt : node.body) {
         generateStatement(stmt.get());
     }
@@ -3857,7 +3897,8 @@ void CodeGenerator::generateForLoop(ForStmt& node) {
         generateExpression(node.iterable.get());
     }
     else {
-        output << getIndent() << "for (auto& " << node.var_name << " : ";
+        output << getIndent() << (assignsToName(node.body, node.var_name) ? "for (auto " : "for (auto& ")
+               << node.var_name << " : ";   // fix.py4:for-rebind
         if (node.iterable) generateIterable(node.iterable.get());
     }
     output << ") {\n";

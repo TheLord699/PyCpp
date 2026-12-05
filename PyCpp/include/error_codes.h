@@ -61,7 +61,7 @@ inline const CodeInfo* codeTable(size_t& count) {
          "Integer literals up to 9223372036854775807 are supported. Literals that do not fit\n"
          "in `int` have type i64. Use a float literal for larger magnitudes."},
         {"E0011", "unsupported-feature", "a Python feature PyCPP does not implement",
-         "Some Python keywords (global, nonlocal, ':=', decorators other than @staticmethod, ...) have no PyCPP\n"
+         "Some Python keywords (global, nonlocal, ':=', unsupported decorators such as @property, ...) have no PyCPP\n"
          "equivalent yet. The message names the feature and suggests an alternative."},
         {"E0012", "expected-type", "a type was expected",
          "Write a type such as int, float, str, bool, list[int], dict[str, int], *Node or a\n"

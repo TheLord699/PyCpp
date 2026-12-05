@@ -44,8 +44,26 @@ Token Lexer::readNumber() {
     int start_line = line;
     int start_column = column;
 
-    while (std::isdigit(static_cast<unsigned char>(peek()))) {
+        while (std::isdigit(static_cast<unsigned char>(peek())) ||
+           (peek() == '_' && !number.empty() && position + 1 < source.length() &&
+            std::isdigit(static_cast<unsigned char>(source[position + 1])))) {   // fix.py4:digit-sep
+        if (peek() == '_') { advance(); continue; }   // 1_000_000
         number += advance();
+    }
+
+    // Octal literals: 0o17   (fix.py4:octal)
+    if (number == "0" && (peek() == 'o' || peek() == 'O') && position + 1 < source.length() &&
+        source[position + 1] >= '0' && source[position + 1] <= '7') {
+        advance();
+        std::string digits;
+        while (peek() >= '0' && peek() <= '7') digits += advance();
+        try {
+            return Token(TokenType::NUMBER, std::to_string(std::stoull(digits, nullptr, 8)), start_line, start_column);
+        }
+        catch (const std::exception&) {
+            return Token(TokenType::UNKNOWN, "integer literal '0o" + digits + "' is too large for 64 bits",
+                         start_line, start_column);
+        }
     }
 
     // Hexadecimal and binary literals are normalised to decimal text
@@ -480,8 +498,17 @@ Token Lexer::readOperator() {
             return Token(TokenType::LESS_EQUAL, "<=", start_line, start_column);
         }
 
-        // For use statements, read the entire library name as one token
-        if (std::isalpha(static_cast<unsigned char>(peek()))) {
+                // For use statements, read the entire library name as one token. Only right after
+        // `use`: in `i<n` the '<' is a comparison and `n` must not be swallowed. [fix.py4:lt-gate]
+        if (std::isalpha(static_cast<unsigned char>(peek())) && [&] {
+                const size_t lt = position - 1;
+                size_t line_start = lt == 0 ? std::string::npos : source.rfind('\n', lt - 1);
+                line_start = line_start == std::string::npos ? 0 : line_start + 1;
+                size_t a = line_start, b = lt;
+                while (a < b && std::isspace(static_cast<unsigned char>(source[a]))) ++a;
+                while (b > a && std::isspace(static_cast<unsigned char>(source[b - 1]))) --b;
+                return source.compare(a, b - a, "use") == 0;
+            }()) {
             std::string library;
             library += c; // Include the '<'
 
@@ -650,6 +677,16 @@ std::vector<Token> Lexer::tokenize() {
 
         char c = peek();
         if (c == '\0') break;
+
+                // A backslash at the end of a line joins it with the next one   (fix.py4:line-continuation)
+        if (c == '\\' && position + 1 < source.length() &&
+            (source[position + 1] == '\n' ||
+             (source[position + 1] == '\r' && position + 2 < source.length() && source[position + 2] == '\n'))) {
+            advance();                       // the backslash
+            if (peek() == '\r') advance();
+            advance();                       // the newline: the next line continues this one
+            continue;
+        }
 
         const size_t count_before = tokens.size();
         if (std::isdigit(static_cast<unsigned char>(c))) {

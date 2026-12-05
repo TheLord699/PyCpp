@@ -1,0 +1,32 @@
+# expect-exit: 0
+# expect-stdout: 8 12 woof
+class Counter:
+    def __init__(self, n: int):
+        self.n: int = n
+
+    @classmethod
+    def doubled(cls, n: int) -> Counter:
+        return cls(n * 2)
+
+    def plus(self, k: int) -> Counter:
+        return Counter(self.n + k)
+
+    @classmethod
+    def sum_double(cls, a: int, b: int) -> Counter:
+        return cls.doubled(a).plus(b)
+
+class Animal:
+    def sound(self) -> str:
+        return "..."
+
+class Dog(Animal):
+    @override
+    def sound(self) -> str:
+        return "woof"
+
+def main() -> int:
+    a = Counter.doubled(4)
+    b = Counter.sum_double(4, 4)
+    d = Dog()
+    print(a.n, b.n, d.sound())
+    return 0

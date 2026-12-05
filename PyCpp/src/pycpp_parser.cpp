@@ -532,6 +532,196 @@ std::unique_ptr<Program> PyCppParser::parseProgram() {
     return program;
 }
 
+// ---- @dataclass (fix.py4:dataclass-helpers) ----
+
+// Deep copy of a type tree (the code generator has its own copy of this).
+static std::unique_ptr<Type> cloneTypeNode(Type* type) {
+    if (!type) return nullptr;
+    std::unique_ptr<Type> copy;
+    if (auto basic = dynamic_cast<BasicType*>(type)) {
+        auto t = std::make_unique<BasicType>();
+        for (auto& arg : basic->type_args) t->type_args.push_back(cloneTypeNode(arg.get()));
+        copy = std::move(t);
+    }
+    else if (auto ptr = dynamic_cast<PointerType*>(type)) {
+        auto t = std::make_unique<PointerType>();
+        t->base_type = cloneTypeNode(ptr->base_type.get());
+        copy = std::move(t);
+    }
+    else if (auto list = dynamic_cast<ListType*>(type)) {
+        auto t = std::make_unique<ListType>();
+        t->element_type = cloneTypeNode(list->element_type.get());
+        copy = std::move(t);
+    }
+    else if (auto dict = dynamic_cast<DictType*>(type)) {
+        auto t = std::make_unique<DictType>();
+        t->key_type = cloneTypeNode(dict->key_type.get());
+        t->value_type = cloneTypeNode(dict->value_type.get());
+        copy = std::move(t);
+    }
+    else {
+        return nullptr;
+    }
+    copy->name = type->name;
+    copy->is_const = type->is_const;
+    copy->is_reference = type->is_reference;
+    copy->line = type->line;
+    copy->column = type->column;
+    return copy;
+}
+
+// @dataclass: __init__ from the typed fields (a field with a default may not be followed by one
+// without), and __eq__ / __str__ unless the class defines them. The generated methods are
+// ordinary AST nodes, so the analyzer checks them like hand-written ones.
+static void applyDataclass(ClassDef& cls) {
+    std::set<std::string> defined;
+    for (auto& m : cls.methods) defined.insert(m->name);
+    if (defined.count("__init__"))
+        throw std::runtime_error("a @dataclass generates __init__ itself; remove the one in class '" + cls.name + "'");
+
+    const int line = cls.line, column = cls.column;
+    auto basicType = [&](const std::string& name) {
+        auto t = std::make_unique<BasicType>();
+        t->name = name;
+        t->line = line;
+        t->column = column;
+        return t;
+    };
+    auto ident = [&](const std::string& name) {
+        auto i = std::make_unique<Identifier>();
+        i->name = name;
+        i->line = line;
+        i->column = column;
+        return i;
+    };
+    auto field = [&](const std::string& object, const std::string& member) -> std::unique_ptr<Expr> {
+        return std::make_unique<MemberAccess>(ident(object), member, line, column);
+    };
+
+    std::vector<VarDecl*> fields;
+    for (auto& a : cls.attributes)
+        if (a->var_name.find('.') == std::string::npos && a->type) fields.push_back(a.get());
+
+    std::vector<std::unique_ptr<FunctionDef>> generated;
+
+    // __init__
+    {
+        auto init = std::make_unique<FunctionDef>();
+        init->line = line;
+        init->column = column;
+        init->name = "__init__";
+        init->return_type = basicType("void");
+        init->parameters.emplace_back("self", basicType("auto"), nullptr);
+        bool seen_default = false;
+        for (VarDecl* f : fields) {
+            if (f->value) seen_default = true;
+            else if (seen_default)
+                throw std::runtime_error("the field '" + f->var_name + "' has no default value but follows a field that has one");
+            init->parameters.emplace_back(f->var_name, cloneTypeNode(f->type.get()), std::move(f->value));
+            auto decl = std::make_unique<VarDecl>();
+            decl->line = f->line > 0 ? f->line : line;
+            decl->column = f->column;
+            decl->var_name = "self." + f->var_name;
+            decl->type = cloneTypeNode(f->type.get());
+            decl->value = ident(f->var_name);
+            init->body.push_back(std::move(decl));
+        }
+        if (init->body.empty()) {
+            auto pass = std::make_unique<PassStmt>();
+            pass->line = line;
+            pass->column = column;
+            init->body.push_back(std::move(pass));
+        }
+        generated.push_back(std::move(init));
+    }
+
+    // __eq__: every field equal
+    if (!defined.count("__eq__")) {
+        auto eq = std::make_unique<FunctionDef>();
+        eq->line = line;
+        eq->column = column;
+        eq->name = "__eq__";
+        eq->return_type = basicType("bool");
+        eq->parameters.emplace_back("self", basicType("auto"), nullptr);
+        auto other = basicType(cls.name);
+        other->is_reference = true;
+        other->is_const = true;
+        eq->parameters.emplace_back("o", std::move(other), nullptr);
+        std::unique_ptr<Expr> cond;
+        for (VarDecl* f : fields) {
+            auto cmp = std::make_unique<BinaryOp>();
+            cmp->op = "==";
+            cmp->line = line;
+            cmp->column = column;
+            cmp->left = field("self", f->var_name);
+            cmp->right = field("o", f->var_name);
+            if (!cond) {
+                cond = std::move(cmp);
+            }
+            else {
+                auto both = std::make_unique<BinaryOp>();
+                both->op = "and";
+                both->line = line;
+                both->column = column;
+                both->left = std::move(cond);
+                both->right = std::move(cmp);
+                cond = std::move(both);
+            }
+        }
+        if (!cond) {
+            auto yes = std::make_unique<BoolLiteral>();
+            yes->value = true;
+            yes->line = line;
+            yes->column = column;
+            cond = std::move(yes);
+        }
+        auto ret = std::make_unique<ReturnStmt>();
+        ret->line = line;
+        ret->column = column;
+        ret->value = std::move(cond);
+        eq->body.push_back(std::move(ret));
+        generated.push_back(std::move(eq));
+    }
+
+    // __str__: Name(x=1, y='a')
+    if (!defined.count("__str__")) {
+        auto str_m = std::make_unique<FunctionDef>();
+        str_m->line = line;
+        str_m->column = column;
+        str_m->name = "__str__";
+        str_m->return_type = basicType("std::string");
+        str_m->parameters.emplace_back("self", basicType("auto"), nullptr);
+        auto fs = std::make_unique<FString>();
+        fs->line = line;
+        fs->column = column;
+        auto text = [&](const std::string& t) {
+            FStringPart p;
+            p.text = t;
+            fs->parts.push_back(std::move(p));
+        };
+        text(cls.name + "(");
+        bool first = true;
+        for (VarDecl* f : fields) {
+            text(std::string(first ? "" : ", ") + f->var_name + "=");
+            first = false;
+            FStringPart p;
+            p.expr = field("self", f->var_name);
+            p.conversion = 'r';
+            fs->parts.push_back(std::move(p));
+        }
+        text(")");
+        auto ret = std::make_unique<ReturnStmt>();
+        ret->line = line;
+        ret->column = column;
+        ret->value = std::move(fs);
+        str_m->body.push_back(std::move(ret));
+        generated.push_back(std::move(str_m));
+    }
+
+    size_t at = 0;
+    for (auto& g : generated) cls.methods.insert(cls.methods.begin() + static_cast<std::ptrdiff_t>(at++), std::move(g));
+}
+
 std::unique_ptr<Stmt> PyCppParser::parseTopLevelStatement() {
     if (atEnd()) return nullptr;
 
@@ -539,8 +729,21 @@ std::unique_ptr<Stmt> PyCppParser::parseTopLevelStatement() {
 
     // A decorator outside a class
     if (check(TokenType::UNKNOWN) && peek().value == "@") {
-        parseDecorators();
-        throw std::runtime_error(withHint("decorators are only supported on the methods of a class (@staticmethod)",
+                const std::vector<std::string> pycpp_decorators = parseDecorators();   // fix.py4:class-decorators
+        if (check(TokenType::CLASS)) {
+            bool is_dataclass = false;
+            for (const auto& d : pycpp_decorators) {
+                if (d == "dataclass") is_dataclass = true;
+                else if (d == "final") { /* accepted marker */ }
+                else throw std::runtime_error(withHint("the class decorator '@" + d + "' is not supported yet by PyCPP",
+                                                       "supported class decorators: @dataclass, @final"));
+            }
+            advance();   // class
+            auto decorated = parseClassDef();
+            if (is_dataclass) applyDataclass(*decorated);
+            return decorated;
+        }
+        throw std::runtime_error(withHint("decorators are only supported on classes (@dataclass) and on the methods of a class",
                                           "remove the decorator, or move the function into a class"));
     }
 
@@ -1167,15 +1370,31 @@ std::unique_ptr<ClassDef> PyCppParser::parseClassDef() {
                                         reportError(withHint("a @staticmethod has no 'self' parameter",
                                                              "remove 'self' from the parameter list"), m.line, m.column);
                                 }
-                                else if (d == "classmethod")
-                                    reportError(withHint("@classmethod is not supported yet by PyCPP",
-                                                         "use a @staticmethod that takes what it needs as parameters"), m.line, m.column);
+                                else if (d == "classmethod") {   // fix.py4:classmethod
+                                    // a static method whose `cls` is the class itself
+                                    m.is_static = true;
+                                    if (m.parameters.empty() || m.parameters[0].name != "cls") {
+                                        reportError(withHint("a @classmethod must take 'cls' as its first parameter",
+                                                             "write def name(cls, ...)"), m.line, m.column);
+                                    }
+                                    else {
+                                        m.parameters.erase(m.parameters.begin());
+                                        const std::string owner = class_def->name;
+                                        for (auto& body_stmt : m.body)
+                                            pycpp::forEachExprInStmt(body_stmt.get(), [&](Expr* e) {
+                                                if (auto id = dynamic_cast<Identifier*>(e); id && id->name == "cls") id->name = owner;
+                                            });
+                                    }
+                                }
+                                else if (d == "override" || d == "final" || d == "abstractmethod") {
+                                    // accepted markers: C++ virtual dispatch already overrides
+                                }
                                 else if (d == "property")
                                     reportError(withHint("@property is not supported yet by PyCPP",
                                                          "use a plain attribute (self.x) or a normal method"), m.line, m.column);
                                 else
                                     reportError(withHint("the decorator '@" + d + "' is not supported yet by PyCPP",
-                                                         "only @staticmethod is supported"), m.line, m.column);
+                                                         "supported decorators: @staticmethod, @classmethod, @override, @final, @abstractmethod (and @dataclass on a class)"), m.line, m.column);
                             }
                         }
                         pycpp::debugLog() << "Successfully parsed method: " << class_def->methods.back()->name << std::endl;
@@ -1711,6 +1930,7 @@ std::unique_ptr<Type> PyCppParser::parseType() {
             {"i16", "int16_t"},
             {"i32", "int32_t"},
             {"i64", "int64_t"},
+            {"u8", "uint8_t"}, {"u16", "uint16_t"}, {"u32", "uint32_t"}, {"u64", "uint64_t"},   // fix.py4:unsigned
             {"float", "float"},
             {"f32", "float"},
             {"f64", "double"},
@@ -1915,8 +2135,8 @@ std::unique_ptr<ReturnStmt> PyCppParser::parseReturnStmt() {
     return_stmt->line = tokens[position - 1].line;
     return_stmt->column = tokens[position - 1].column;
 
-    // Return value (optional)
-    if (!check(TokenType::NEWLINE) && !atEnd()) {
+        // Return value (optional)
+    if (!check(TokenType::NEWLINE) && !check(TokenType::DEDENT) && !atEnd()) {   // fix.py4:bare-return
         return_stmt->value = parseExpression();
         if (check(TokenType::COMMA)) {   // return a, b
             std::vector<std::unique_ptr<Expr>> items;

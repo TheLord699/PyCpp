@@ -45,6 +45,9 @@ inline const std::vector<BuiltinMethod>& builtinMethods() {
         {Receiver::Str, "swapcase", 0, 0, "str"},     {Receiver::Str, "center", 1, 2, "str"},
         {Receiver::Str, "ljust", 1, 2, "str"},        {Receiver::Str, "rjust", 1, 2, "str"},
         {Receiver::Str, "zfill", 1, 1, "str"},        {Receiver::Str, "format", 0, 64, "str"},
+        {Receiver::Str, "removeprefix", 1, 1, "str"},  {Receiver::Str, "removesuffix", 1, 1, "str"},   // fix.py4:str-methods
+        {Receiver::Str, "rindex", 1, 1, "int"},        {Receiver::Str, "isdecimal", 0, 0, "bool"},
+        {Receiver::Str, "isnumeric", 0, 0, "bool"},
         // list
         {Receiver::List, "append", 1, 1, "void"},     {Receiver::List, "extend", 1, 1, "void"},
         {Receiver::List, "insert", 2, 2, "void"},     {Receiver::List, "pop", 0, 1, "elem"},

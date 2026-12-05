@@ -726,6 +726,24 @@ std::string as_text(const T& value) {
     else return to_str(value);
 }
 
+// A view of the text of `value` without copying it when it already is a std::string; anything
+// else is converted into `storage`, which must outlive the view.   (fix.py4:text-view)
+template<class T>
+std::string_view text_view(const T& value, std::string& storage) {
+    if constexpr (std::is_same_v<plain_t<T>, std::string>) {
+        return std::string_view(value);
+    } else if constexpr (std::is_same_v<plain_t<T>, char>) {
+        storage.assign(1, value);
+        return storage;
+    } else if constexpr (is_text<T>) {
+        storage = std::string(value);
+        return storage;
+    } else {
+        storage = to_str(value);
+        return storage;
+    }
+}
+
 // -----------------------------------------------------------------------------
 // Arithmetic
 // -----------------------------------------------------------------------------
@@ -1429,14 +1447,15 @@ decltype(auto) py_join(T&& obj, A&&... args) {
         const std::string separator = as_text(obj);
         const auto& items = (args, ...);
         std::size_t total = items.size() > 1 ? (items.size() - 1) * separator.size() : 0;
-        for (const auto& item : items) total += as_text(item).size();
+        std::string pycpp_tmp;   // fix.py4:join-view
+        for (const auto& item : items) total += text_view(item, pycpp_tmp).size();
         std::string out;
         out.reserve(total);
         bool first = true;
         for (const auto& item : items) {
             if (!first) out += separator;
             first = false;
-            out += as_text(item);
+            out += text_view(item, pycpp_tmp);
         }
         return out;
     }
@@ -1505,7 +1524,8 @@ decltype(auto) py_replace(T&& obj, A&&... args) {
 template<class T, class... A>
 decltype(auto) py_find(T&& obj, A&&... args) {
     if constexpr (is_str_v<T> && sizeof...(A) == 1) {
-        const auto pos = as_text(obj).find(as_text((args, ...)));
+        std::string pycpp_t1, pycpp_t2;   // fix.py4:find-view
+        const auto pos = text_view(obj, pycpp_t1).find(text_view((args, ...), pycpp_t2));
         return pos == std::string::npos ? -1 : static_cast<int>(pos);
     }
     PYCPP_OR_MEMBER(find)
@@ -1513,7 +1533,8 @@ decltype(auto) py_find(T&& obj, A&&... args) {
 template<class T, class... A>
 decltype(auto) py_rfind(T&& obj, A&&... args) {
     if constexpr (is_str_v<T> && sizeof...(A) == 1) {
-        const auto pos = as_text(obj).rfind(as_text((args, ...)));
+        std::string pycpp_t1, pycpp_t2;   // fix.py4:rfind-view
+        const auto pos = text_view(obj, pycpp_t1).rfind(text_view((args, ...), pycpp_t2));
         return pos == std::string::npos ? -1 : static_cast<int>(pos);
     }
     PYCPP_OR_MEMBER(rfind)
@@ -1549,7 +1570,8 @@ decltype(auto) py_count(T&& obj, A&&... args) {
 template<class T, class... A>
 decltype(auto) py_startswith(T&& obj, A&&... args) {
     if constexpr (is_str_v<T> && sizeof...(A) == 1) {
-        const std::string s = as_text(obj), p = as_text((args, ...));
+        std::string pycpp_t1, pycpp_t2;   // fix.py4:startswith-view
+        const std::string_view s = text_view(obj, pycpp_t1), p = text_view((args, ...), pycpp_t2);
         return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
     }
     PYCPP_OR_MEMBER(startswith)
@@ -1557,7 +1579,8 @@ decltype(auto) py_startswith(T&& obj, A&&... args) {
 template<class T, class... A>
 decltype(auto) py_endswith(T&& obj, A&&... args) {
     if constexpr (is_str_v<T> && sizeof...(A) == 1) {
-        const std::string s = as_text(obj), p = as_text((args, ...));
+        std::string pycpp_t1, pycpp_t2;   // fix.py4:endswith-view
+        const std::string_view s = text_view(obj, pycpp_t1), p = text_view((args, ...), pycpp_t2);
         return s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0;
     }
     PYCPP_OR_MEMBER(endswith)
@@ -1837,6 +1860,38 @@ template<class T, class B>
 bool py_is_proper_subset(const T& a, const B& b) { return a.size() < b.size() && py_issubset(a, b); }
 template<class T, class B>
 bool py_is_proper_superset(const T& a, const B& b) { return a.size() > b.size() && py_issuperset(a, b); }
+// ---- more str methods (fix.py4:str-methods-rt) ----
+PYCPP_STR_TEST(isdecimal, std::isdigit(c))
+PYCPP_STR_TEST(isnumeric, std::isdigit(c))
+
+template<class T, class... A>
+decltype(auto) py_removeprefix(T&& obj, A&&... args) {
+    if constexpr (is_str_v<T> && sizeof...(A) == 1) {
+        const std::string s = as_text(obj), p = as_text((args, ...));
+        if (s.size() >= p.size() && s.compare(0, p.size(), p) == 0) return s.substr(p.size());
+        return s;
+    }
+    PYCPP_OR_MEMBER(removeprefix)
+}
+template<class T, class... A>
+decltype(auto) py_removesuffix(T&& obj, A&&... args) {
+    if constexpr (is_str_v<T> && sizeof...(A) == 1) {
+        const std::string s = as_text(obj), p = as_text((args, ...));
+        if (s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0)
+            return s.substr(0, s.size() - p.size());
+        return s;
+    }
+    PYCPP_OR_MEMBER(removesuffix)
+}
+template<class T, class... A>
+decltype(auto) py_rindex(T&& obj, A&&... args) {
+    if constexpr (is_str_v<T> && sizeof...(A) == 1) {
+        const auto pos = as_text(obj).rfind(as_text((args, ...)));
+        if (pos == std::string::npos) fail("ValueError", "substring not found");
+        return static_cast<int>(pos);
+    }
+    PYCPP_OR_MEMBER(rindex)
+}
 #undef PYCPP_OR_MEMBER
 #undef PYCPP_STR_TRANSFORM
 #undef PYCPP_STR_TEST

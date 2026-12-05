@@ -1,0 +1,8 @@
+# expect-exit: 0
+# expect-stdout: world pre True False
+# expect-stdout: 5 True
+def main() -> int:
+    s = "hello world"
+    print(s.removeprefix("hello "), "prefix".removesuffix("fix"), "123".isdecimal(), "12a".isnumeric())
+    print("a-b-a".rindex("a") + 1, "x9".isalnum())
+    return 0

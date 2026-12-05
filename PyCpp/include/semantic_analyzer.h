@@ -109,6 +109,7 @@ private:   // the function being analysed (for parameter passing modes)
     bool typesAreCompatible(const std::string& type1, const std::string& type2);
     std::string typeToString(Type* type);
     std::string getExpressionType(Expr* expr);
+    std::string computeExpressionType(Expr* expr);   // fix.py4:type-memo
     bool isValidAssignmentTarget(Expr* expr);
     bool isSubclassOf(const std::string& derived, const std::string& base);
     const ClassSymbol* classOf(const std::string& type);

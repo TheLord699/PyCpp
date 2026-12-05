@@ -1,0 +1,14 @@
+# expect-exit: 0
+# expect-stdout: 0 1 2
+# expect-stdout: [1, 2, 3]
+def main() -> int:
+    seen: list[int] = []
+    for i in range(3):
+        seen.append(i)
+        i += 10
+    print(seen[0], seen[1], seen[2])
+    nums: list[int] = [1, 2, 3]
+    for x in nums:
+        x += 100
+    print(nums)
+    return 0

@@ -1,0 +1,12 @@
+# expect-exit: 0
+# expect-stdout: 1000000 15 True 6
+def main() -> int:
+    i = 2
+    n = 5
+    big = 1_000_000
+    mask = 0o17
+    ok = i<n
+    total = 1 + \
+        2 + 3
+    print(big, mask, ok, total)
+    return 0

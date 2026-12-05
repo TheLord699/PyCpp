@@ -18,6 +18,8 @@ static std::string friendlyType(const std::string& t) {
         {"std::vector<", "list[", true}, {"std::map<", "dict[", true}, {"std::tuple<", "tuple[", true},
         {"std::unique_ptr<", "box[", true}, {"std::shared_ptr<", "shared[", true}, {"std::weak_ptr<", "weak[", true},
         {"std::string", "str", false},
+        {"uint8_t", "u8", false}, {"uint16_t", "u16", false},   // fix.py4:unsigned-friendly
+        {"uint32_t", "u32", false}, {"uint64_t", "u64", false},
         {"int8_t", "i8", false}, {"int16_t", "i16", false},
         {"int32_t", "i32", false}, {"int64_t", "i64", false},
     };
@@ -223,7 +225,8 @@ bool SemanticAnalyzer::isValidType(const std::string& type) {
     static const std::unordered_set<std::string> valid_types = {
         "int", "float", "double", "bool", "str", "string", "void", "auto",
         "std::string", "char",
-        "int8_t", "int16_t", "int32_t", "int64_t"
+        "int8_t", "int16_t", "int32_t", "int64_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t"   // fix.py4:unsigned-valid
     };
 
     // Check built-in types
@@ -312,7 +315,8 @@ static std::vector<std::string> splitTypeArgs(const std::string& t) {
 static bool isNumericType(const std::string& t) {
     static const std::unordered_set<std::string> numeric = {
         "int", "float", "double", "bool", "char",
-        "int8_t", "int16_t", "int32_t", "int64_t"
+        "int8_t", "int16_t", "int32_t", "int64_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t"   // fix.py4:unsigned-numeric
     };
     return numeric.count(t) > 0;
 }
@@ -449,7 +453,8 @@ static bool isStrType(const std::string& t) {
 }
 static bool isIntegerType(const std::string& t) {
     static const std::unordered_set<std::string> ints = {
-        "int", "int8_t", "int16_t", "int32_t", "int64_t", "char" };
+        "int", "int8_t", "int16_t", "int32_t", "int64_t", "char",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t" };   // fix.py4:unsigned-int
     return ints.count(t) > 0;
 }
 static bool isFloatType(const std::string& t) { return t == "float" || t == "double"; }
@@ -476,7 +481,27 @@ static bool receiverOf(const std::string& t, pycpp::Receiver& r) {
     return false;
 }
 
-std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
+std::string SemanticAnalyzer::getExpressionType(Expr* expr) {   // fix.py4:type-memo
+    // The type of a sub-expression is asked for again and again while one big expression is
+    // typed (`a + b + c + ...` was exponential). Memoise it for the duration of the outermost
+    // call: nothing changes the scopes in the meantime.
+    static std::unordered_map<const Expr*, std::string> memo;
+    static int depth = 0;
+    if (!expr) return "void";
+    if (depth > 0) {
+        auto hit = memo.find(expr);
+        if (hit != memo.end()) return hit->second;
+    }
+    ++depth;
+    std::string result;
+    try { result = computeExpressionType(expr); }
+    catch (...) { if (--depth == 0) memo.clear(); throw; }
+    memo[expr] = result;
+    if (--depth == 0) memo.clear();
+    return result;
+}
+
+std::string SemanticAnalyzer::computeExpressionType(Expr* expr) {
     if (!expr) return "void";
     auto cached = expr_types.find(expr);
     if (cached != expr_types.end()) return cached->second;
@@ -1752,7 +1777,9 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl* var) {
     }
     else {
         // === FIX: Check if we're in a struct context ===
-        if (current_class && classes[current_class->name].is_struct) {
+        if (current_class && !current_function) {   // fix.py4:class-attr-scope
+            // a class-level attribute belongs to the class, not to the global scope; a local
+            // variable of a method (struct or class) is an ordinary variable
             // In struct context, don't add fields to global scope
             pycpp::debugLog() << "Skipping global scope addition for struct field: " << var->var_name << std::endl;
         }
@@ -2934,8 +2961,8 @@ std::unique_ptr<Type> SemanticAnalyzer::typeFromString(const std::string& t) {
 // Is the type precise enough that a mismatch is certainly an error?
 static bool isSimpleType(const std::string& t) {
     static const std::unordered_set<std::string> simple = {
-        "int", "float", "double", "bool", "char", "str", "string", "std::string",
-        "int8_t", "int16_t", "int32_t", "int64_t" };
+        "int", "float", "double", "bool", "char", "str", "string", "std::string", "int8_t", "int16_t", "int32_t", "int64_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t" };   // fix.py4:unsigned-simple
     return simple.count(t) > 0;
 }
 

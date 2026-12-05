@@ -193,8 +193,8 @@ Supported syntax:
 - `super()`: `super().__init__(...)` (as the first statement of `__init__`) and `super().method(...)`, see [Classes](#7-classes-and-object-oriented-programming).
 - `async def` / `await`: an async function starts running on its own thread when it is called and returns a task; `await task` waits for the result and re-raises its exception (`await` is also allowed in `main()`, where it simply blocks). The arguments are copied into the task, so pass a `shared[T]` rather than `&T` or `box[T]`. This is thread-based concurrency, not coroutines: protect shared data yourself.
 - Generators: a function that contains `yield` / `yield from` returns the list of everything it yielded. Declare it `-> Iterator[int]` (or `-> list[int]`). It runs eagerly, so an endless generator never returns.
-- `@staticmethod` on a method of a class: no `self`; call it as `Counter.make(4)`. Other decorators are rejected with an explanation.
-- `global`, `nonlocal`, the walrus operator `:=` and decorators other than `@staticmethod` are not supported; the error message suggests the PyCPP alternative where there is one (a list instead of a generator, ...).
+- Decorators: `@staticmethod` (no `self`; call it as `Counter.make(4)`), `@classmethod` (the first parameter `cls` is the class itself: `cls(n)` builds an instance, `cls.other()` calls a static or class method), the markers `@override`, `@final` and `@abstractmethod` (accepted; C++ virtual dispatch already overrides), and `@dataclass` on a class (generates `__init__` from the typed fields, plus `__eq__` and `__str__` unless you define them; a field with a default may not be followed by one without). `@property` and decorators with arguments are rejected with an explanation.
+- `global`, `nonlocal`, the walrus operator `:=` and decorators other than those listed above are not supported; the error message suggests the PyCPP alternative where there is one (a list instead of a generator, ...).
 - `struct` methods and operators from special methods (`__add__`, `__eq__`, `__getitem__`, ...), on structs and classes: see [Structs](#8-structs).
 - `enum` types: see [Enums](#81-enums).
 - Slicing: `xs[1:3]`, `xs[-2:]`, `s[::-1]`, `xs[::2]` on lists and strings, with Python's rules for negative, missing and out-of-range bounds. Slice assignment `xs[1:3] = [7, 8, 9]` can grow or shrink a list; an extended slice (`xs[::2] = ...`) needs exactly as many values. A step of 0 raises `ValueError`. See [Slicing](#slicing).
@@ -270,7 +270,11 @@ Supported types:
 | `i8`     | `int8_t`       |
 | `i16`    | `int16_t`      |
 | `i32`    | `int32_t`      |
-| `i64`    | `int64_t`      |
+| `i64` | `int64_t` |
+| `u8` | `uint8_t` |
+| `u16` | `uint16_t` |
+| `u32` | `uint32_t` |
+| `u64` | `uint64_t` |
 | `float`  | `float`        |
 | `double` | `double`       |
 | `f32`    | `float`        |
@@ -967,7 +971,7 @@ These have Python's behaviour (a user class that defines a method with the same 
 
 | Type   | Methods |
 | ------ | ------- |
-| `str`  | `upper` `lower` `strip` `lstrip` `rstrip` `split` `rsplit` `splitlines` `join` `replace` `find` `rfind` `index` `count` `startswith` `endswith` `isdigit` `isalpha` `isalnum` `isspace` `isupper` `islower` `title` `capitalize` `swapcase` `center` `ljust` `rjust` `zfill` `format` |
+| `str`  | `upper` `lower` `strip` `lstrip` `rstrip` `split` `rsplit` `splitlines` `join` `replace` `find` `rfind` `index` `count` `startswith` `endswith` `isdigit` `isalpha` `isalnum` `isspace` `isupper` `islower` `title` `capitalize` `swapcase` `center` `ljust` `rjust` `zfill` `format` `removeprefix` `removesuffix` `rindex` `isdecimal` `isnumeric` |
 | `list` | `append` `extend` `insert` `pop` `remove` `index` `count` `clear` `sort` `reverse` `copy` |
 | `dict` | `get` `keys` `values` `items` `pop` `update` `clear` `copy` `setdefault` |
 | `set`  | `add` `remove` `discard` `clear` `copy` `union` `intersection` `difference` `symmetric_difference` `issubset` `issuperset` `isdisjoint` `update` |

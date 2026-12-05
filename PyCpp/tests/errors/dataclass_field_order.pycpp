@@ -1,0 +1,9 @@
+# expect-exit: 1
+# expect-stderr: has no default value but follows a field that has one
+@dataclass
+class Bad:
+    a: int = 1
+    b: int
+
+def main() -> int:
+    return 0

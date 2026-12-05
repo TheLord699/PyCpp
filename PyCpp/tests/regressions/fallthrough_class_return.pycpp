@@ -1,0 +1,15 @@
+# expect-exit: 0
+# expect-stdout: 3
+class Crate:
+    def __init__(self, v: int):
+        self.v: int = v
+
+def make(flag: bool) -> Crate:
+    if flag:
+        return Crate(3)
+    else:
+        return Crate(4)
+
+def main() -> int:
+    print(make(True).v)
+    return 0

@@ -1,0 +1,9 @@
+# expect-exit: 0
+# expect-stdout: 255 65535 4000000000 7
+def main() -> int:
+    a: u8 = 255
+    b: u16 = 65535
+    c: u32 = 4000000000
+    d: u64 = 7
+    print(a, b, c, d)
+    return 0

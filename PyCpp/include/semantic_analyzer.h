@@ -35,6 +35,7 @@ private:
         bool generic = false;
         bool kwvariadic = false;   /* fix.py3:kw-header */ // last parameter is **kwargs
         bool variadic = false;   /* fix.py2:kw-header */ // last parameter is *args
+        bool is_async = false;   // async def: calling it gives a pycpp::Task<return_type>
         int line = 0;             // where it is defined (for notes)
     };
 

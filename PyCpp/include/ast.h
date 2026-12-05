@@ -407,6 +407,9 @@ class FunctionDef : public Stmt {
 public:
     std::string name;
     std::vector<std::string> type_params; // def f[T, U](...)
+    bool is_async = false;       // async def: calling it returns a pycpp::Task<T>
+    bool is_generator = false;   // contains yield: returns the list of everything yielded
+    bool is_static = false;      // @staticmethod
     std::vector<Parameter> parameters;
     std::unique_ptr<Type> return_type;
     std::vector<std::unique_ptr<Stmt>> body;

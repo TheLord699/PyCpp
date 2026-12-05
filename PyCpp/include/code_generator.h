@@ -18,7 +18,8 @@ bool isInheritedMember(const std::string& class_name, const std::string& member)
 bool hasSubclasses(const std::string& class_name);
 bool hasMember(const std::string& class_name, const std::string& member);   // own or inherited
 void resetClassRegistry();   // forget every class (used by --watch between runs)
-bool isEnum(const std::string& name);   // an `enum` of any module
+bool isEnum(const std::string& name);
+bool enumHasAliases(const std::string& name);   // two members share a value (a switch would repeat a label)   // an `enum` of any module
 bool& lineDirectives();   // [fix2] emit #line so C++ errors point at the .pycpp source
 // [fix.py] declared type of a member (searches base classes); nullptr when unknown
 Type* memberType(const std::string& class_name, const std::string& member);
@@ -91,6 +92,7 @@ private:
     void generateTemplateHeader(const std::vector<std::string>& params);
     void generateParameters(FunctionDef* func, bool include_defaults);
     void generatePrototype(FunctionDef* func);
+    void generateAsyncFunction(FunctionDef* func, FunctionDef* previous_function);
     void collectConstructorInitializers(FunctionDef* ctor, size_t start,
         std::vector<std::pair<std::string, std::string>>& inits, size_t& consumed_count);
     std::string formatDouble(double value);

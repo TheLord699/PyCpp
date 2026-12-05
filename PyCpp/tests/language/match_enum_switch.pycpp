@@ -1,0 +1,34 @@
+# expect-exit: 0
+# expect-stdout: up other 10 12
+# match on enum members (a switch); an enum with aliased values keeps working too.
+enum Dir:
+    UP
+    DOWN
+    LEFT
+
+enum Alias:
+    A = 1
+    B = 1
+    C
+
+def name(d: Dir) -> str:
+    match d:
+        case Dir.UP:
+            return "up"
+        case Dir.DOWN | Dir.LEFT:
+            return "other"
+        case _:
+            return "?"
+
+def alias_value(a: Alias) -> int:
+    match a:
+        case Alias.A:
+            return 10
+        case Alias.C:
+            return 12
+        case _:
+            return 0
+
+def main() -> int:
+    print(name(Dir.UP), name(Dir.LEFT), alias_value(Alias.B), alias_value(Alias.C))
+    return 0

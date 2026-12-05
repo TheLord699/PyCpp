@@ -50,6 +50,8 @@ private:
     std::unique_ptr<Expr> parseLambda();
     std::unique_ptr<Expr> parseFString(const Token& token);
     std::unique_ptr<Expr> parseSubscriptIndex();
+    std::vector<std::string> parseDecorators();
+    bool saw_yield = false;   // the function being parsed contains a yield
 
 public:
     PyCppParser(const std::vector<Token>& tokens);

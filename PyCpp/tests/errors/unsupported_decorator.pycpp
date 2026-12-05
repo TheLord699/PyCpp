@@ -1,0 +1,12 @@
+# expect-exit: 1
+# expect-stderr: error[E0011]: @property is not supported yet by PyCPP
+class A:
+    def __init__(self):
+        self.x: int = 1
+
+    @property
+    def y(self) -> int:
+        return self.x
+
+def main() -> int:
+    return 0

@@ -1,0 +1,23 @@
+# expect-exit: 0
+# expect-stdout: [0, 2, 4, 6]
+# expect-stdout: a
+# expect-stdout: c
+# expect-stdout: 3
+# A generator collects what it yields into a list.
+def evens(n: int) -> Iterator[int]:
+    for i in range(n):
+        if i % 2 == 0:
+            yield i
+
+def letters() -> list[str]:
+    yield "a"
+    yield from ["b", "c"]
+    return
+
+def main() -> int:
+    xs = evens(7)
+    print(xs)
+    for ch in letters():
+        print(ch)
+    print(len(letters()))
+    return 0

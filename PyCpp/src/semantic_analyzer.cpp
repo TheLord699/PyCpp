@@ -119,6 +119,7 @@ SemanticAnalyzer::SemanticAnalyzer()
     for (const char* name : { "list", "dict", "set", "tuple", "any", "all", "repr" }) {   // [fix.py]
         addSymbol(name, "function");
     }
+    addSymbol("pycpp_yield", "function");   // `yield` is lowered to calls of this
     // ownership: box[T](...), shared[T](...), weak, move(x)
     for (const char* name : { "box", "shared", "weak", "move" }) addSymbol(name, "function");
     // Everything declared so far is a built-in; a user function of the same name shadows it
@@ -244,6 +245,8 @@ bool SemanticAnalyzer::isValidType(const std::string& type) {
     if (isBuiltinException(type)) {
         return true;
     }
+
+    if (startsWith(type, "pycpp::Task<") && type.back() == '>') return true;   // what an async call returns
 
     // Generic type parameters (T in def f[T] / class C[T])
     if (generic_params.count(type) > 0) {
@@ -562,6 +565,8 @@ std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
         }
         if (unary->op == "&") return (inner == "auto" || inner == "unknown") ? "auto" : inner + "*";
         if (unary->op == "not") return "bool";
+        if (unary->op == "await")   // await a Task<T>: T
+            return startsWith(inner, "pycpp::Task<") && inner.back() == '>' ? inner.substr(12, inner.size() - 13) : "auto";
         return inner;
     }
     else if (auto ternary = dynamic_cast<TernaryOp*>(expr)) {
@@ -634,14 +639,19 @@ std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
             if (base && base->name == "mem" && mem->member == "alloc" && !call->type_args.empty())
                 return typeToString(call->type_args[0].get()) + "*"; // mem.alloc[T]() -> T*
 
-            const std::string raw_object_type = getExpressionType(mem->object.get());
+            std::string raw_object_type = getExpressionType(mem->object.get());
+            // Counter.make(): the object is the class itself (a @staticmethod call)
+            if (auto cid = dynamic_cast<Identifier*>(mem->object.get());
+                cid && (raw_object_type == "class" || raw_object_type == "imported_symbol") && classes.count(cid->name))
+                raw_object_type = cid->name;
             if (startsWith(raw_object_type, "std::weak_ptr<") && raw_object_type.back() == '>') {   // w.lock(), w.expired()
                 if (mem->member == "lock") return "std::shared_ptr<" + raw_object_type.substr(14);
                 if (mem->member == "expired") return "bool";
                 return "auto";
             }
             const std::string object_type = objectTypeForMember(raw_object_type);
-            if (const FunctionSymbol* m = findMethod(object_type, mem->member)) return m->return_type;
+            if (const FunctionSymbol* m = findMethod(object_type, mem->member))
+                return m->is_async ? "pycpp::Task<" + m->return_type + ">" : m->return_type;
 
             pycpp::Receiver r;
             if (receiverOf(object_type, r)) {
@@ -672,7 +682,8 @@ std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
             // A user function shadows a built-in of the same name (def repr(...), def bin(...))
             if (auto user_fn = functions.find(n); user_fn != functions.end()) {
                 Symbol* bound = findSymbol(n);
-                if (!bound || bound->type == "function") return user_fn->second.return_type;
+                if (!bound || bound->type == "function")
+                    return user_fn->second.is_async ? "pycpp::Task<" + user_fn->second.return_type + ">" : user_fn->second.return_type;
             }
             if ((n == "box" || n == "shared") && call->type_args.size() == 1 && isBuiltinNamed(n))   // box[T](...)
                 return std::string(n == "box" ? "std::unique_ptr<" : "std::shared_ptr<") +
@@ -720,7 +731,7 @@ std::string SemanticAnalyzer::getExpressionType(Expr* expr) {
             auto fn = functions.find(n);
             if (fn != functions.end()) {
                 Symbol* bound = findSymbol(n);
-                if (!bound || bound->type == "function") return fn->second.return_type; // user function
+                if (!bound || bound->type == "function") return fn->second.is_async ? "pycpp::Task<" + fn->second.return_type + ">" : fn->second.return_type; // user function
             }
             if (classes.count(n)) return n;                           // constructor
         }
@@ -1319,6 +1330,16 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
         }
     }
     else if (auto unary_op = dynamic_cast<UnaryOp*>(expr)) {
+        if (unary_op->op == "await") {
+            const bool in_main = current_def && current_def->name == "main" && !current_class;
+            if (!current_def || (!current_def->is_async && !in_main))
+                errorAt("E0110", "'await' can only be used inside an async function (or main)", unary_op,
+                        "declare the function with `async def`");
+            const std::string awaited = getExpressionType(unary_op->operand.get());
+            if (!startsWith(awaited, "pycpp::Task<") && awaited != "auto" && awaited != "unknown")
+                errorAt("E0104", "cannot await a value of type " + friendlyType(awaited), unary_op->operand.get(),
+                        "only the result of calling an `async def` function can be awaited");
+        }
         analyzeExpression(unary_op->operand.get());
     }
     else if (auto ternary_op = dynamic_cast<TernaryOp*>(expr)) {
@@ -1390,6 +1411,7 @@ void SemanticAnalyzer::analyzeProgram(Program* program) {
             func_sym.return_type = typeToString(func->return_type.get());
             func_sym.has_return = false;
             func_sym.generic = !func->type_params.empty();   // [fix2]
+            func_sym.is_async = func->is_async;
 
             for (const auto& param : func->parameters) {
                 func_sym.parameters.emplace_back(param.name, typeToString(param.type.get()));
@@ -1971,7 +1993,7 @@ void SemanticAnalyzer::analyzeFunction(FunctionDef* func) {
     // Every path through a function with a return type must return (or raise)
     const std::string declared_return = typeToString(func->return_type.get());
     if (declared_return != "void" && declared_return != "None" && declared_return != "auto" &&
-        func->name != "__init__" && !(func->name == "main" && !current_class) && !terminates(func->body)) {
+        func->name != "__init__" && !(func->name == "main" && !current_class) && !terminates(func->body) && !func->is_generator) {
         const int name_column = func->column + 4;   // after "def "
         if (!current_function->has_return) {
             warning("W0003", "function '" + func->name + "' is declared to return " + friendlyType(declared_return) +
@@ -2790,6 +2812,7 @@ void SemanticAnalyzer::registerMethods(ClassSymbol& sym, std::vector<std::unique
         m.return_type = typeToString(method->return_type.get());
         m.has_return = false;
         m.generic = !method->type_params.empty();
+        m.is_async = method->is_async;
         m.line = method->line;
         for (const auto& param : method->parameters) {
             if (param.name == "self") continue;
@@ -3065,7 +3088,7 @@ void SemanticAnalyzer::bindExtendedArguments(CallExpr* call, const std::string& 
                     errorAt("E0107", "mismatched types: '**" + kw_name + "' takes " + friendlyType(kw_value) +
                             " values, found " + friendlyType(found), value);
                 auto key = std::make_unique<StringLiteral>();
-                key->value = named[n].first;
+                key->value = pycpp::unmangleKeyword(named[n].first);   // f(new=1) -> d["new"]
                 key->line = value->line;
                 key->column = value->column;
                 dict->items.emplace_back(std::move(key), take(named[n].second));

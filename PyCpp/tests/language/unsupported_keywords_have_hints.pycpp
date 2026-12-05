@@ -4,7 +4,7 @@
 # expect-stderr: error[E0011]: 'global' is not supported yet by PyCPP
 # expect-stderr: pass the value as a parameter
 def numbers() -> int:
-    yield 1
+    value = yield
 
 def main() -> int:
     global counter

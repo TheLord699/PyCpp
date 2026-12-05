@@ -1,0 +1,19 @@
+# expect-exit: 0
+# expect-stdout: 25 36
+# expect-stdout: 14
+# async def runs on its own thread; await waits for the result.
+async def square(n: int) -> int:
+    return n * n
+
+async def total(xs: list[int]) -> int:
+    t: int = 0
+    for x in xs:
+        t += await square(x)
+    return t
+
+def main() -> int:
+    a = square(5)
+    b = square(6)
+    print(await a, await b)
+    print(await total([1, 2, 3]))
+    return 0

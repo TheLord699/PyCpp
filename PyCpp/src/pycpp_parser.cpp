@@ -214,7 +214,10 @@ bool PyCppParser::isMemberAccess() {
 // methods (title, upper, count, max, ...) are lexed as keywords but may be used as names,
 // as in Python.
 std::string PyCppParser::consumeName(const std::string& error_msg) {
-    if (check(TokenType::IDENTIFIER) || (!atEnd() && isBuiltInFunctionToken(peek().type))) return advance().value;
+    if (check(TokenType::IDENTIFIER) || (!atEnd() && isBuiltInFunctionToken(peek().type))) {
+        const Token name = advance();
+        return name.type == TokenType::DOUBLE ? pycpp::mangleKeyword(name.value) : name.value;
+    }
     return consume(TokenType::IDENTIFIER, error_msg).value;
 }
 
@@ -242,6 +245,7 @@ bool PyCppParser::isBuiltInFunctionToken(TokenType type) {
         type == TokenType::HEX ||
         type == TokenType::CHR ||
         type == TokenType::ORD ||
+        type == TokenType::DOUBLE ||
         type == TokenType::TYPE_FUNC ||
         type == TokenType::ISINSTANCE ||
         type == TokenType::ISSUBCLASS ||
@@ -533,6 +537,13 @@ std::unique_ptr<Stmt> PyCppParser::parseTopLevelStatement() {
 
     pycpp::debugLog() << "parseTopLevelStatement at position " << position << ", token: '" << peek().value << "'" << std::endl;
 
+    // A decorator outside a class
+    if (check(TokenType::UNKNOWN) && peek().value == "@") {
+        parseDecorators();
+        throw std::runtime_error(withHint("decorators are only supported on the methods of a class (@staticmethod)",
+                                          "remove the decorator, or move the function into a class"));
+    }
+
     // Handle struct definitions FIRST (before other statements)
     if (check(TokenType::STRUCT)) {
         advance();
@@ -637,6 +648,15 @@ std::unique_ptr<Stmt> PyCppParser::parseTopLevelStatement() {
         return parseUnsafeBlock();
     }
 
+    // async def
+    if (check(TokenType::ASYNC) && checkNext(TokenType::DEF)) {
+        advance();   // async
+        advance();   // def
+        auto async_func = parseFunctionDef();
+        async_func->is_async = true;
+        return async_func;
+    }
+
     // Standard statements
     if (check(TokenType::DEF)) {
         advance();
@@ -719,6 +739,53 @@ std::unique_ptr<Stmt> PyCppParser::parseStatement() {
             with_stmt->body.push_back(std::move(inline_stmt));
         }
         return with_stmt;
+    }
+    // yield value  /  yield a, b  /  yield from iterable   (lowered to calls of pycpp_yield)
+    if (check(TokenType::YIELD)) {
+        const Token keyword = advance();
+        saw_yield = true;
+        auto makeYield = [&](std::unique_ptr<Expr> value) -> std::unique_ptr<Stmt> {
+            auto callee = std::make_unique<Identifier>();
+            callee->name = "pycpp_yield";
+            callee->line = keyword.line;
+            callee->column = keyword.column;
+            auto call = std::make_unique<CallExpr>();
+            call->line = keyword.line;
+            call->column = keyword.column;
+            call->callee = std::move(callee);
+            call->arguments.push_back(std::move(value));
+            auto stmt = std::make_unique<ExprStmt>();
+            stmt->expr = std::move(call);
+            stmt->line = keyword.line;
+            stmt->column = keyword.column;
+            return stmt;
+        };
+        if (match(TokenType::FROM)) {
+            auto loop = std::make_unique<ForStmt>();
+            loop->line = keyword.line;
+            loop->column = keyword.column;
+            loop->var_name = "pycpp_yield_item";
+            loop->var_names.push_back(loop->var_name);
+            loop->iterable = parseExpression();
+            auto item = std::make_unique<Identifier>();
+            item->name = loop->var_name;
+            item->line = keyword.line;
+            item->column = keyword.column;
+            loop->body.push_back(makeYield(std::move(item)));
+            expectStatementEnd();
+            return loop;
+        }
+        if (check(TokenType::NEWLINE) || check(TokenType::DEDENT) || atEnd())
+            throw std::runtime_error("a bare 'yield' is not supported: yield a value");
+        auto value = parseExpression();
+        if (check(TokenType::COMMA)) {
+            std::vector<std::unique_ptr<Expr>> items;
+            items.push_back(std::move(value));
+            while (match(TokenType::COMMA)) items.push_back(parseExpression());
+            value = makeTuple(std::move(items));
+        }
+        expectStatementEnd();
+        return makeYield(std::move(value));
     }
     if (check(TokenType::DEFER)) { advance(); return parseDeferStmt(); }
     // del xs[i], d[k]   (`del` followed by '=' or ':' is a variable that happens to be named del)
@@ -856,7 +923,10 @@ std::unique_ptr<FunctionDef> PyCppParser::parseFunctionDef() {
     if (check(TokenType::IDENTIFIER) || (!atEnd() && isBuiltInFunctionToken(peek().type)) ||
         (peek().value.size() > 4 && peek().value.compare(0, 2, "__") == 0 &&
          peek().value.compare(peek().value.size() - 2, 2, "__") == 0)) {
-        func->name = advance().value;
+        const Token function_name = advance();
+        func->name = function_name.type == TokenType::DOUBLE
+            ? pycpp::mangleKeyword(function_name.value)
+            : function_name.value;
     }
     else {
         throw std::runtime_error("Expected function name at line " +
@@ -864,6 +934,8 @@ std::unique_ptr<FunctionDef> PyCppParser::parseFunctionDef() {
     }
     func->type_params = parseTypeParams(); // def f[T](...)
     pycpp::debugLog() << "Parsing function: " << func->name << std::endl;
+    const bool outer_saw_yield = saw_yield;
+    saw_yield = false;
 
     consume(TokenType::LPAREN, "Expected '(' after function name");
 
@@ -975,6 +1047,27 @@ std::unique_ptr<FunctionDef> PyCppParser::parseFunctionDef() {
         }
     }
 
+    func->is_generator = saw_yield;
+    saw_yield = outer_saw_yield;
+    if (func->is_generator) {
+        // def f() -> Iterator[int]  ==  def f() -> list[int]: a generator is an eager list
+        auto basic = dynamic_cast<BasicType*>(func->return_type.get());
+        const bool iterator_like = basic && !basic->type_args.empty() &&
+            (basic->name == "Iterator" || basic->name == "Generator" || basic->name == "Iterable");
+        if (iterator_like) {
+            auto list = std::make_unique<ListType>();
+            list->line = basic->line;
+            list->column = basic->column;
+            list->element_type = std::move(basic->type_args[0]);
+            list->name = "std::vector<" + list->element_type->name + ">";
+            func->return_type = std::move(list);
+        }
+        else if (!dynamic_cast<ListType*>(func->return_type.get())) {
+            reportError(withHint("a generator function must declare what it yields",
+                                 "write `-> Iterator[int]` (or `-> list[int]`): a generator collects everything it yields into a list"),
+                        func->line, func->column);
+        }
+    }
     pycpp::debugLog() << "Finished parsing function: " << func->name << std::endl;
     return func;
 }
@@ -1049,6 +1142,12 @@ std::unique_ptr<ClassDef> PyCppParser::parseClassDef() {
 
             try {
                 // Parse class members (methods and attributes)
+                std::vector<std::string> decorators;
+                bool is_async_member = false;
+                if (check(TokenType::UNKNOWN) && peek().value == "@") decorators = parseDecorators();
+                if (check(TokenType::ASYNC) && checkNext(TokenType::DEF)) { advance(); is_async_member = true; }
+                if ((!decorators.empty() || is_async_member) && !check(TokenType::DEF))
+                    throw std::runtime_error("a decorator must be followed by 'def'");
                 if (check(TokenType::DEF)) {
                     pycpp::debugLog() << "Found method definition at position: " << position << std::endl;
                     size_t method_start = position;
@@ -1058,7 +1157,28 @@ std::unique_ptr<ClassDef> PyCppParser::parseClassDef() {
                         auto method = parseFunctionDef();
                         if (method) {
                             class_def->methods.push_back(std::move(method));
-                            pycpp::debugLog() << "Successfully parsed method: " << class_def->methods.back()->name << std::endl;
+                            {
+                            FunctionDef& m = *class_def->methods.back();
+                            if (is_async_member) m.is_async = true;
+                            for (const auto& d : decorators) {
+                                if (d == "staticmethod") {
+                                    m.is_static = true;
+                                    if (!m.parameters.empty() && m.parameters[0].name == "self")
+                                        reportError(withHint("a @staticmethod has no 'self' parameter",
+                                                             "remove 'self' from the parameter list"), m.line, m.column);
+                                }
+                                else if (d == "classmethod")
+                                    reportError(withHint("@classmethod is not supported yet by PyCPP",
+                                                         "use a @staticmethod that takes what it needs as parameters"), m.line, m.column);
+                                else if (d == "property")
+                                    reportError(withHint("@property is not supported yet by PyCPP",
+                                                         "use a plain attribute (self.x) or a normal method"), m.line, m.column);
+                                else
+                                    reportError(withHint("the decorator '@" + d + "' is not supported yet by PyCPP",
+                                                         "only @staticmethod is supported"), m.line, m.column);
+                            }
+                        }
+                        pycpp::debugLog() << "Successfully parsed method: " << class_def->methods.back()->name << std::endl;
                         }
                         else {
                             pycpp::debugLog() << "Failed to parse method" << std::endl;
@@ -1233,6 +1353,29 @@ std::unique_ptr<VarDecl> PyCppParser::parseClassAttribute() {
 
     pycpp::debugLog() << "Successfully parsed class attribute: " << var_decl->var_name << std::endl;
     return var_decl;
+}
+
+// @name lines in front of a method. Only @staticmethod does anything; the caller reports the others.
+std::vector<std::string> PyCppParser::parseDecorators() {
+    std::vector<std::string> names;
+    while (check(TokenType::UNKNOWN) && peek().value == "@") {
+        advance();
+        if (atEnd() || !isWordToken(peek()))
+            throw std::runtime_error("expected a decorator name after '@'");
+        std::string name = advance().value;
+        while (match(TokenType::DOT)) {
+            if (atEnd() || !isWordToken(peek())) throw std::runtime_error("Expected identifier after '.'");
+            name += "." + advance().value;
+        }
+        if (check(TokenType::LPAREN))
+            throw std::runtime_error(withHint("decorators with arguments are not supported yet by PyCPP",
+                                              "only a plain @staticmethod is supported"));
+        if (!match(TokenType::NEWLINE))
+            throw std::runtime_error("unexpected '" + peek().value + "' after the decorator; put the 'def' on the next line");
+        handleIndentation();
+        names.push_back(name);
+    }
+    return names;
 }
 
 // ===== Struct Definition =====
@@ -2336,6 +2479,17 @@ void PyCppParser::parseComprehensionClauses(Comprehension& comp) {
 
 // Prefix operators: -x, +x, &x (address-of), *p (dereference)
 std::unique_ptr<Expr> PyCppParser::parseUnary() {
+    if (check(TokenType::AWAIT)) {   // await task
+        const size_t first = position;
+        Token t = advance();
+        auto u = std::make_unique<UnaryOp>();
+        u->op = "await";
+        u->line = t.line;
+        u->column = t.column;
+        u->operand = parseUnary();
+        finishSpan(u.get(), first);
+        return u;
+    }
     if (check(TokenType::MINUS) || check(TokenType::PLUS) ||
         check(TokenType::BITWISE_AND) || check(TokenType::STAR)) {
         const size_t first = position;
@@ -2501,7 +2655,9 @@ std::unique_ptr<Expr> PyCppParser::parsePrimary() {
             // Handle member access (obj.attr) - UPDATED to use MemberAccess
             while (match(TokenType::DOT)) {
                 if (!atEnd() && isWordToken(peek())) {
-                    std::string member_name = advance().value;
+                    const Token member_token = advance();
+                    std::string member_name = member_token.type == TokenType::DOUBLE
+                        ? pycpp::mangleKeyword(member_token.value) : member_token.value;
                     int member_line = tokens[position - 1].line;
                     int member_column = tokens[position - 1].column;
 
@@ -2665,6 +2821,7 @@ std::unique_ptr<Expr> PyCppParser::parsePrimary() {
                     throw std::runtime_error("Expected identifier after '.'");
                 }
                 Token member = advance();
+                if (member.type == TokenType::DOUBLE) member.value = pycpp::mangleKeyword(member.value);
                 result = std::make_unique<MemberAccess>(std::move(result), member.value,
                                                         member.line, member.column);
                 finishSpan(result.get(), first);

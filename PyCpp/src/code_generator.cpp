@@ -30,6 +30,10 @@ std::map<std::string, std::vector<std::string>>& enumRegistry() {   // enum name
     static std::map<std::string, std::vector<std::string>> registry;
     return registry;
 }
+std::set<std::string>& enumAliasRegistry() {   // enums in which two members share a value
+    static std::set<std::string> registry;
+    return registry;
+}
 std::string selfMemberAssigned(Stmt* stmt) {
     if (auto v = dynamic_cast<VarDecl*>(stmt))
         return v->var_name.rfind("self.", 0) == 0 ? v->var_name.substr(5) : "";
@@ -48,6 +52,11 @@ void pycpp::registerClasses(Program* program) {
     for (auto& stmt : program->statements) {
         if (auto en = dynamic_cast<EnumDef*>(stmt.get())) {
             enumRegistry()[en->name] = en->members;
+            {   // aliased values would give a switch two identical labels
+                std::set<long long> distinct(en->values.begin(), en->values.end());
+                if (distinct.size() != en->values.size()) enumAliasRegistry().insert(en->name);
+                else enumAliasRegistry().erase(en->name);
+            }
             continue;
         }
         if (auto fn = dynamic_cast<FunctionDef*>(stmt.get()); fn && fn->return_type && fn->type_params.empty()) {
@@ -159,11 +168,13 @@ bool pycpp::hasMember(const std::string& cls, const std::string& member) {
     return false;
 }
 
-void pycpp::resetClassRegistry() { classRegistry().clear(); enumRegistry().clear(); functionReturns().clear(); }
+void pycpp::resetClassRegistry() { classRegistry().clear(); enumRegistry().clear(); enumAliasRegistry().clear(); functionReturns().clear(); }
 
 bool pycpp::hasClass(const std::string& name) { return classRegistry().count(name) > 0; }
 
 bool pycpp::isEnum(const std::string& name) { return enumRegistry().count(name) > 0; }
+
+bool pycpp::enumHasAliases(const std::string& name) { return enumAliasRegistry().count(name) > 0; }
 
 bool pycpp::hasSubclasses(const std::string& cls) {
     for (auto& entry : classRegistry()) if (entry.second.base == cls) return true;
@@ -1146,8 +1157,49 @@ void CodeGenerator::generateParameters(FunctionDef* func, bool include_defaults)
     }
 }
 
+// async def f(args) -> T:   becomes
+//     pycpp::Task<T> f(args) { return pycpp::spawn_task<T>([=]() mutable -> T { body }); }
+// The call starts the body on its own thread; `await` waits for it. Arguments are copied in.
+void CodeGenerator::generateAsyncFunction(FunctionDef* func, FunctionDef* previous_function) {
+    useRuntime();
+    std::string ret;
+    {
+        std::ostringstream saved;
+        saved.swap(output);
+        generateType(func->return_type.get());
+        ret = output.str();
+        output.swap(saved);
+    }
+    generateTemplateHeader(func->type_params);
+    output << getIndent();
+    if (func->is_static) output << "static ";
+    output << "pycpp::Task<" << ret << "> " << func->name << "(";
+    generateParameters(func, current_class != nullptr || !func->type_params.empty());
+    output << ") {\n";
+    indent();
+    output << getIndent() << "return pycpp::spawn_task<" << ret << ">([=" << (current_class && !func->is_static ? ", this" : "")
+           << "]() mutable -> " << ret << " {\n";
+    indent();
+    for (auto& stmt : func->body) generateStatement(stmt.get());
+    dedent();
+    output << getIndent() << "});\n";
+    dedent();
+    output << getIndent() << "}\n";
+    popScope();
+    current_function = previous_function;
+}
+
 // Declaration only: "int add(int a, int b);"
 void CodeGenerator::generatePrototype(FunctionDef* func) {
+    if (func->is_async) {
+        useRuntime();
+        output << getIndent() << "pycpp::Task<";
+        generateType(func->return_type.get());
+        output << "> " << func->name << "(";
+        generateParameters(func, true);
+        output << ");\n";
+        return;
+    }
     output << getIndent();
     generateType(func->return_type.get());
     output << " " << func->name << "(";
@@ -1261,9 +1313,15 @@ void CodeGenerator::generateFunction(FunctionDef* func) {
         declareVar(param.name, param.type.get());
     }
 
+    if (func->is_async && !is_constructor) {
+        generateAsyncFunction(func, previous_function);
+        return;
+    }
+
     generateTemplateHeader(func->type_params);
     output << getIndent();
-    if (current_class && class_is_polymorphic && !is_constructor && !is_generic) output << "virtual ";
+    if (func->is_static) output << "static ";
+    else if (current_class && class_is_polymorphic && !is_constructor && !is_generic) output << "virtual ";
 
     if (is_constructor) {
         output << current_class->name; // constructors take the class name
@@ -1332,9 +1390,16 @@ void CodeGenerator::generateFunction(FunctionDef* func) {
     output << " {\n";
     indent();
 
+    if (func->is_generator) {   // everything yielded is collected here
+        output << getIndent();
+        generateType(func->return_type.get());
+        output << " pycpp_gen_result;\n";
+    }
     for (size_t i = first_body_stmt; i < func->body.size(); ++i) {
         generateStatement(func->body[i].get());
     }
+
+    if (func->is_generator) output << getIndent() << "return pycpp_gen_result;\n";
 
     // Add implicit return for main function if missing
     if ((func->name == "main" && func->return_type && func->return_type->name == "int") || isVoidProgramMain(func)) {
@@ -1554,7 +1619,7 @@ void CodeGenerator::generateClass(ClassDef* cls) {
         useRuntime();
         const bool owns_flag = !ancestorHasDel(cls->name);
         const std::string n = cls->name;
-        const std::string run = "if (pycpp_alive_.take()) pycpp::run_del(\"" + n + "\", [this] { this->__del__(); });";
+        const std::string run = "if (pycpp_alive_.take()) pycpp::run_del(\"" + pycpp::unmangleKeyword(n) + "\", [this] { this->__del__(); });";
         if (owns_flag) output << getIndent() << "pycpp::alive_flag pycpp_alive_;   // __del__ still owed\n";
         output << getIndent() << (pycpp::hasSubclasses(n) && cls->base_class.empty() ? "virtual " : "")
                << "~" << n << "() { " << run << " }\n";
@@ -1972,6 +2037,15 @@ void CodeGenerator::generateExpression(Expr* expr) {
         }
 
         // Handle built-in functions - COMPREHENSIVE with type conversions
+        if (function_name == "pycpp_yield") {   // yield v -> pycpp_gen_result.push_back(v)
+            output << "pycpp_gen_result.push_back(";
+            if (!call_expr->arguments.empty()) {
+                output << listLiteralPrefix(call_expr->arguments[0].get());
+                generateExpression(call_expr->arguments[0].get());
+            }
+            output << ")";
+            return;
+        }
         if (function_name == "assert") {
             require("assert"); // -> <cassert>
             if (call_expr->arguments.empty()) { output << "assert(true)"; return; }
@@ -2747,6 +2821,18 @@ void CodeGenerator::generateExpression(Expr* expr) {
                 return;
             }
 
+            // Class.method(args): a @staticmethod called through the class name
+            if (auto cls_id = dynamic_cast<Identifier*>(member_access->object.get());
+                cls_id && !lookupVar(cls_id->name) && !isLambdaParam(cls_id) && pycpp::hasClass(cls_id->name)) {
+                output << cls_id->name << "::" << method << "(";
+                for (size_t i = 0; i < call_expr->arguments.size(); ++i) {
+                    if (i > 0) output << ", ";
+                    generateExpression(call_expr->arguments[i].get());
+                }
+                output << ")";
+                return;
+            }
+
             // Python methods of str/list/dict/set -> runtime helpers with Python semantics.
             // An object known to be a class keeps its own methods.
             if (method == "sort" && !isUserObject(member_access->object.get()) &&   /* fix.py3:sort-cg */
@@ -3461,7 +3547,7 @@ void CodeGenerator::visit(EnumDef& node) {
     output << ind << "inline const char* pycpp_enum_name(" << E << " v) {\n"
            << ind << "    switch (v) {\n";
     for (size_t i : distinct)
-        output << ind << "    case " << E << "::" << node.members[i] << ": return \"" << node.members[i] << "\";\n";
+        output << ind << "    case " << E << "::" << node.members[i] << ": return \"" << pycpp::unmangleKeyword(node.members[i]) << "\";\n";
     output << ind << "    }\n" << ind << "    return \"?\";\n" << ind << "}\n";
     output << ind << "inline std::ostream& operator<<(std::ostream& os, " << E << " v) { return os << \"" << E
            << ".\" << pycpp_enum_name(v); }\n";
@@ -3510,6 +3596,7 @@ void CodeGenerator::visit(VarDecl& node) {
 void CodeGenerator::visit(ReturnStmt& node) {
     output << getIndent() << "return";
     if (!node.value && isVoidProgramMain(current_function)) output << " 0";   // bare return in def main():
+    if (!node.value && current_function && current_function->is_generator) output << " pycpp_gen_result";
     if (node.value) {
         output << " ";
         generateExpression(node.value.get());
@@ -3839,6 +3926,13 @@ void CodeGenerator::visit(BinaryOp& node) {
 }
 
 void CodeGenerator::visit(UnaryOp& node) {
+    if (node.op == "await") {
+        useRuntime();
+        output << "pycpp::await_(";
+        generateExpression(node.operand.get());
+        output << ")";
+        return;
+    }
     if (node.op == "not") {
         output << "!";
         generateExpression(node.operand.get());
@@ -4069,9 +4163,19 @@ static bool containsBreak(const std::vector<std::unique_ptr<Stmt>>& body) {   //
 
 void CodeGenerator::visit(MatchStmt& node) {
     bool use_switch = true;
+    // case Direction.UP: ... is a switch label as well (an enum class converts nowhere, so no ambiguity)
+    auto isEnumPattern = [&](Expr* e) {
+        auto m = dynamic_cast<MemberAccess*>(e);
+        auto id = m ? dynamic_cast<Identifier*>(m->object.get()) : nullptr;
+        return id && pycpp::isEnum(id->name) && !lookupVar(id->name) && !pycpp::enumHasAliases(id->name);
+    };
+    std::set<std::string> seen_patterns;   // a repeated label is not valid in a switch
     for (auto& c : node.cases) {
         if (containsBreak(c.body)) use_switch = false;
-        for (auto& p : c.patterns) if (!isIntPattern(p.get())) use_switch = false;
+        for (auto& p : c.patterns) {
+            if (!isIntPattern(p.get()) && !isEnumPattern(p.get())) use_switch = false;
+            else if (!seen_patterns.insert(exprToString(p.get())).second) use_switch = false;
+        }
     }
 
     auto emitBody = [&](const std::vector<std::unique_ptr<Stmt>>& body) {

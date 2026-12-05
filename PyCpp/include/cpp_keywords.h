@@ -25,12 +25,13 @@ namespace pycpp {
 
 inline const std::unordered_set<std::string>& mangledKeywords() {
     static const std::unordered_set<std::string> words = {
-        "new", "delete", "default", "switch", "union", "register", "explicit", "namespace",
+        "new", "delete", "default", "switch", "union", "register", "explicit", "namespace", "double",
         "operator", "private", "protected", "public", "friend", "virtual", "static", "mutable",
         "inline", "extern", "goto", "do", "typedef", "throw", "catch", "using", "export",
         "concept", "requires", "consteval", "constinit", "co_await", "co_return", "co_yield",
         "thread_local", "asm", "alignas", "xor", "bitand", "bitor", "compl", "not_eq",
-        "and_eq", "or_eq", "xor_eq"
+        "and_eq", "or_eq", "xor_eq", "alignof", "static_assert", "char8_t", "char16_t", "char32_t",
+        "wchar_t", "reflexpr"
     };
     return words;
 }

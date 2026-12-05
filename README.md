@@ -191,7 +191,10 @@ Supported syntax:
 - `lambda a, b: a + b` (captures by reference; a lambda that is returned or stored in a member captures by copy).
 - Python methods of `str`, `list`, `dict` and `set` (`s.upper()`, `line.split(",")`, `"-".join(words)`, `xs.pop()`, `d.get(k, 0)`, ...), see [Collections](#9-collections).
 - `super()`: `super().__init__(...)` (as the first statement of `__init__`) and `super().method(...)`, see [Classes](#7-classes-and-object-oriented-programming).
-- `yield`, `async`/`await`, `global`, `nonlocal`, the walrus operator `:=` and decorators (`@staticmethod`) are not supported; the error message suggests the PyCPP alternative where there is one (a list instead of a generator, ...).
+- `async def` / `await`: an async function starts running on its own thread when it is called and returns a task; `await task` waits for the result and re-raises its exception (`await` is also allowed in `main()`, where it simply blocks). The arguments are copied into the task, so pass a `shared[T]` rather than `&T` or `box[T]`. This is thread-based concurrency, not coroutines: protect shared data yourself.
+- Generators: a function that contains `yield` / `yield from` returns the list of everything it yielded. Declare it `-> Iterator[int]` (or `-> list[int]`). It runs eagerly, so an endless generator never returns.
+- `@staticmethod` on a method of a class: no `self`; call it as `Counter.make(4)`. Other decorators are rejected with an explanation.
+- `global`, `nonlocal`, the walrus operator `:=` and decorators other than `@staticmethod` are not supported; the error message suggests the PyCPP alternative where there is one (a list instead of a generator, ...).
 - `struct` methods and operators from special methods (`__add__`, `__eq__`, `__getitem__`, ...), on structs and classes: see [Structs](#8-structs).
 - `enum` types: see [Enums](#81-enums).
 - Slicing: `xs[1:3]`, `xs[-2:]`, `s[::-1]`, `xs[::2]` on lists and strings, with Python's rules for negative, missing and out-of-range bounds. Slice assignment `xs[1:3] = [7, 8, 9]` can grow or shrink a list; an extended slice (`xs[::2] = ...`) needs exactly as many values. A step of 0 raises `ValueError`. See [Slicing](#slicing).
@@ -913,7 +916,7 @@ def main() -> int:
     return 0
 ```
 
-A member without a value follows the previous one, and the first is 0 when it has no value (as in C++). Two members with the same value are aliases, as in Python. Enums compile to C++ `enum class`es: comparisons, `match`, dict keys and `int(state)` work, and an enum can be imported from another module like a class.
+A member without a value follows the previous one, and the first is 0 when it has no value (as in C++). Two members with the same value are aliases, as in Python. Enums compile to C++ `enum class`es: comparisons, `match`, dict keys and `int(state)` work, and an enum can be imported from another module like a class. A `match` whose cases are all enum members (or all integer literals), with no `break` in a case, becomes a C++ `switch`; an enum with two members of the same value (aliases) keeps the `if`/`else if` chain.
 
 # **9. Collections**
 
@@ -1100,7 +1103,7 @@ Some headers link their libraries by themselves, the way Odin's vendor packages 
 | `<zlib.h>` | z |
 | `<curl/curl.h>` | curl (`libcurl` with MSVC) |
 
-`--no-auto-link` turns this table off (`link` lines still apply). `--linker-flags` is still accepted and is added after the libraries above, for anything else, for example a folder to search: `--linker-flags "-L./libs"`. A library that cannot be found is reported by name (`error[E0205]: linking failed: cannot find the library 'raylib'`).
+`link "raylib"` knows Raylib's system dependencies on each platform: the single line `link "raylib"` expands to the whole set in the table above (likewise `link "glfw"` and `link "curl"`), so a program never lists `opengl32 gdi32 winmm` itself. Libraries named again (by another `link` line or by `use <raylib.h>`) are linked once. A line with a platform (`link "raylib" if windows`) applies only there. Run `pycpp file.pycpp -v` to see the final `Linking with:` line. `--no-auto-link` turns this table and the `link "raylib"` expansion off, so the names are linked exactly as written. `--linker-flags` is still accepted and is added after the libraries above, for anything else, for example a folder to search: `--linker-flags "-L./libs"`. A library that cannot be found is reported by name (`error[E0205]: linking failed: cannot find the library 'raylib'`).
 
 # **14. Smart Include System**
 

@@ -106,7 +106,7 @@ in `int` have type i64. Use a float literal for larger magnitudes.
 **A Python feature PyCPP does not implement.**
 
 ```
-Some Python keywords (yield, async/await, with, global, nonlocal, ...) have no PyCPP
+Some Python keywords (global, nonlocal, ':=', decorators other than @staticmethod, ...) have no PyCPP
 equivalent yet. The message names the feature and suggests an alternative.
 ```
 

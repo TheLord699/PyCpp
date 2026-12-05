@@ -21,6 +21,7 @@ inline const char* const kPycppRuntime = R"PYCPP(#ifndef PYCPP_RUNTIME_H
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <future>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -2181,6 +2182,33 @@ decltype(auto) py_format(T&& obj, A&&... args) {
         static_assert(sizeof(T) == 0, "this object has no method 'format'");
     }
 }
+
+// -----------------------------------------------------------------------------
+// async / await (thread based, not coroutines)
+// An async function starts running on its own thread when it is called and returns a Task.
+// await waits for the result and rethrows the exception the task ended with.
+// -----------------------------------------------------------------------------
+
+template<class T>
+class Task {
+    std::future<T> future_;
+public:
+    Task() = default;
+    explicit Task(std::future<T> f) : future_(std::move(f)) {}
+    Task(Task&&) noexcept = default;
+    Task& operator=(Task&&) noexcept = default;
+    T get() {
+        if (!future_.valid()) fail("RuntimeError", "this task was already awaited");
+        return future_.get();
+    }
+};
+
+template<class T, class F>
+Task<T> spawn_task(F&& body) {
+    return Task<T>(std::async(std::launch::async, std::forward<F>(body)));
+}
+template<class T> T await_(Task<T>& task) { return task.get(); }
+template<class T> T await_(Task<T>&& task) { return task.get(); }
 
 } // namespace pycpp
 

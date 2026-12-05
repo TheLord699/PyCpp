@@ -1,0 +1,10 @@
+# expect-exit: 1
+# expect-stderr: error[E0110]: 'await' can only be used inside an async function (or main)
+async def one() -> int:
+    return 1
+
+def helper() -> int:
+    return await one()
+
+def main() -> int:
+    return 0

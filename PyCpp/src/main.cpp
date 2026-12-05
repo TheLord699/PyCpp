@@ -675,6 +675,15 @@ static std::vector<std::string> librariesForHeader(const std::string& header, Co
     return {};
 }
 
+// `link "raylib"` knows Raylib's system dependencies on every platform, so one line is enough.
+// Other names are linked as written. --no-auto-link turns the expansion off.
+static std::vector<std::string> expandKnownLibrary(const std::string& name, CompilerKind compiler) {
+    if (name == "raylib") return librariesForHeader("raylib.h", compiler);
+    if (name == "glfw" || name == "glfw3") return librariesForHeader("GLFW/glfw3.h", compiler);
+    if (name == "curl") return librariesForHeader("curl/curl.h", compiler);
+    return { name };
+}
+
 // Every library the program asks for, in order, each once: `link` lines that apply to this
 // platform, and (unless --no-auto-link) the libraries of well-known `use` headers.
 static std::vector<std::string> collectLibraries(const FrontEnd& fe, const Options& opt, CompilerKind compiler) {
@@ -691,6 +700,11 @@ static std::vector<std::string> collectLibraries(const FrontEnd& fe, const Optio
                                       ext == ".a" || ext == ".lib" || ext == ".so" || ext == ".dylib" ||
                                       ext == ".o" || ext == ".obj";
                     // a library file is found relative to the module that names it
+                    if (!path) {
+                        if (opt.autoLink) { for (const auto& expanded : expandKnownLibrary(lib, compiler)) add(expanded); }
+                        else add(lib);
+                        continue;
+                    }
                     add(path && fs::path(lib).is_relative()
                             ? (fs::absolute(fs::path(file).parent_path()) / lib).lexically_normal().string() : lib);
                 }

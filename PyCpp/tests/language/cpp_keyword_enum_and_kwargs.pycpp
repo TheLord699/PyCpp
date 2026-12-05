@@ -1,0 +1,16 @@
+# expect-exit: 0
+# expect-stdout: Mode.switch switch
+# expect-stdout: 5
+# C++-keyword names are shown as written: enum member names and **kwargs keys.
+enum Mode:
+    default
+    switch
+
+def tag(**opts: int) -> int:
+    return opts["new"]
+
+def main() -> int:
+    m = Mode.switch
+    print(m, m.name)
+    print(tag(new=5))
+    return 0

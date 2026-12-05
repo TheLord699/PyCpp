@@ -1867,7 +1867,7 @@ PYCPP_STR_TEST(isnumeric, std::isdigit(c))
 template<class T, class... A>
 decltype(auto) py_removeprefix(T&& obj, A&&... args) {
     if constexpr (is_str_v<T> && sizeof...(A) == 1) {
-        const std::string s = as_text(obj), p = as_text((args, ...));
+        std::string s = as_text(obj), p = as_text((args, ...));
         if (s.size() >= p.size() && s.compare(0, p.size(), p) == 0) return s.substr(p.size());
         return s;
     }
@@ -1876,7 +1876,7 @@ decltype(auto) py_removeprefix(T&& obj, A&&... args) {
 template<class T, class... A>
 decltype(auto) py_removesuffix(T&& obj, A&&... args) {
     if constexpr (is_str_v<T> && sizeof...(A) == 1) {
-        const std::string s = as_text(obj), p = as_text((args, ...));
+        std::string s = as_text(obj), p = as_text((args, ...));
         if (s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0)
             return s.substr(0, s.size() - p.size());
         return s;

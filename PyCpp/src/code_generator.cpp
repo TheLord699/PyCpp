@@ -3031,6 +3031,18 @@ void CodeGenerator::generateExpression(Expr* expr) {
 
     // Enhanced BinaryOp handling for Pythonic operators
     if (auto bin_op = dynamic_cast<BinaryOp*>(expr)) {
+        // C++ cannot add two raw string-literal arrays. Convert the left literal
+        // to std::string so chains such as "a" + "b" + "c" compile correctly.
+        // Nested additions are handled recursively by this same branch.
+        if (bin_op->op == "+" &&
+            dynamic_cast<StringLiteral*>(bin_op->left.get()) &&
+            dynamic_cast<StringLiteral*>(bin_op->right.get())) {
+            output << "std::string(";
+            generateExpression(bin_op->left.get());
+            output << ") + ";
+            generateExpression(bin_op->right.get());
+            return;
+        }
         // xs[1:3] = [7, 8, 9]: replace a slice (its length may change when the step is 1)
         if (bin_op->op == "=") {
             auto target = dynamic_cast<CallExpr*>(bin_op->left.get());

@@ -1207,6 +1207,17 @@ void CodeGenerator::generateAsyncFunction(FunctionDef* func, FunctionDef* previo
     current_function = previous_function;
 }
 
+// C++ attributes for @nodiscard, @deprecated and @noreturn   (fix.py5:attributes)
+static std::string cppAttributes(const FunctionDef* func) {
+    std::string out;
+    for (const auto& d : func->decorators) {
+        if (d == "nodiscard") out += "[[nodiscard]] ";
+        else if (d == "deprecated") out += "[[deprecated]] ";
+        else if (d == "noreturn") out += "[[noreturn]] ";
+    }
+    return out;
+}
+
 // Declaration only: "int add(int a, int b);"
 void CodeGenerator::generatePrototype(FunctionDef* func) {
     if (func->is_async) {
@@ -1218,7 +1229,7 @@ void CodeGenerator::generatePrototype(FunctionDef* func) {
         output << ");\n";
         return;
     }
-    output << getIndent();
+    output << getIndent() << cppAttributes(func);   // fix.py5:prototype-attributes
     generateType(func->return_type.get());
     output << " " << func->name << "(";
     generateParameters(func, true);
@@ -1336,8 +1347,18 @@ void CodeGenerator::generateFunction(FunctionDef* func) {
         return;
     }
 
+    if (func->is_abstract && current_class) {   // fix.py5:abstract: @abstractmethod is pure virtual, the body is ignored
+        output << getIndent() << "virtual ";
+        generateType(func->return_type.get());
+        output << " " << func->name << "(";
+        generateParameters(func, true);
+        output << ") = 0;\n";
+        popScope();
+        current_function = previous_function;
+        return;
+    }
     generateTemplateHeader(func->type_params);
-    output << getIndent();
+    output << getIndent() << (is_constructor ? std::string() : cppAttributes(func));
     if (func->is_static) output << "static ";
     else if (current_class && class_is_polymorphic && !is_constructor && !is_generic) output << "virtual ";
 
@@ -2402,7 +2423,10 @@ void CodeGenerator::generateExpression(Expr* expr) {
                 generateExpression(call_expr->arguments[0].get());
                 output << ").begin(), (";
                 generateExpression(call_expr->arguments[0].get());
-                output << ").end(), 0)";
+                output << ").end(), ";   // fix.py5:sum-start: sum(xs, start) honours its start value
+                if (call_expr->arguments.size() > 1) generateExpression(call_expr->arguments[1].get());
+                else output << "0";
+                output << ")";
             }
             else {
                 output << "0";
@@ -2754,15 +2778,16 @@ void CodeGenerator::generateExpression(Expr* expr) {
         }
         else if (function_name == "divmod") {
             if (call_expr->arguments.size() >= 2) {
-                output << "std::make_pair(";
+                useRuntime();   // fix.py5:divmod: floor division and modulo, as in Python (C++ truncates)
+                output << "std::make_pair(pycpp::floordiv(";
                 generateExpression(call_expr->arguments[0].get());
-                output << " / ";
-                generateExpression(call_expr->arguments[1].get());
                 output << ", ";
-                generateExpression(call_expr->arguments[0].get());
-                output << " % ";
                 generateExpression(call_expr->arguments[1].get());
-                output << ")";
+                output << "), pycpp::mod(";
+                generateExpression(call_expr->arguments[0].get());
+                output << ", ";
+                generateExpression(call_expr->arguments[1].get());
+                output << "))";
             }
             else {
                 output << "std::make_pair(0, 0)";
@@ -2813,9 +2838,9 @@ void CodeGenerator::generateExpression(Expr* expr) {
         }
         else if (function_name == "shuffle") {
             if (call_expr->arguments.size() > 0) {
-                output << lambdaCapture() << "() { auto tmp = ";
+                output << lambdaCapture() << "() { auto& pycpp_s = ";   // fix.py5:shuffle: in place, as in Python
                 generateExpression(call_expr->arguments[0].get());
-                output << "; std::shuffle(tmp.begin(), tmp.end(), std::mt19937(std::random_device{}())); return tmp; }()";
+                output << "; std::shuffle(pycpp_s.begin(), pycpp_s.end(), std::mt19937(std::random_device{}())); }()";
             }
             else {
                 output << "std::vector<int>()";

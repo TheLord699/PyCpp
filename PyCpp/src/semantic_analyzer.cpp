@@ -1117,6 +1117,9 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
             return;
         }
         analyzeExpression(call->callee.get());
+        if (const FunctionSymbol* used = calledSymbol(call); used && used->deprecated)   // fix.py5:deprecated
+            warningAt("W0013", "'" + used->name + "' is deprecated", call->callee.get(),
+                      "it is marked @deprecated; switch to its replacement");
         for (auto& arg : call->arguments) {   /* fix.py2:kw-loop */
             auto kw_arg = dynamic_cast<BinaryOp*>(arg.get());
             if (kw_arg && kw_arg->op == "=" && dynamic_cast<Identifier*>(kw_arg->left.get())) analyzeExpression(kw_arg->right.get());   // the name is not a variable
@@ -1291,6 +1294,9 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                      classes.count(callee->name) && !classes[callee->name].is_struct &&
                      !classes[callee->name].is_enum) {
                 // Constructor: Player("Ann", 3) is checked against Player.__init__
+                if (const std::string pending = abstractMethodOf(callee->name); !pending.empty())   // fix.py5:abstract-ctor
+                    errorAt("E0126", "cannot create an object of the abstract class '" + callee->name + "': '" + pending + "' is abstract",
+                            callee, "implement '" + pending + "' in a subclass and create that instead");
                 const FunctionSymbol* init = findMethod(callee->name, "__init__");
                 if (init) {
                     checkCallArguments(call, "'" + callee->name + "' (its __init__)", *init,
@@ -1310,6 +1316,9 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                             callee, "for example " + callee->name + "[Enemy](\"orc\", 10)");
                 }
                 else if (const std::string held = typeToString(call->type_args[0].get()); classes.count(held)) {
+                    if (const std::string pending = abstractMethodOf(held); !pending.empty())   // fix.py5:abstract-box
+                        errorAt("E0126", "cannot create an object of the abstract class '" + held + "': '" + pending + "' is abstract",
+                                call->type_args[0].get(), "implement '" + pending + "' in a subclass and create that instead");
                     if (const FunctionSymbol* init = findMethod(held, "__init__"))
                         checkCallArguments(call, "'" + held + "' (its __init__)", *init,
                                            static_cast<int>(callee->name.size()));
@@ -1437,6 +1446,11 @@ void SemanticAnalyzer::analyzeProgram(Program* program) {
             func_sym.has_return = false;
             func_sym.generic = !func->type_params.empty();   // [fix2]
             func_sym.is_async = func->is_async;
+            for (const auto& d : func->decorators) {   // fix.py5:fn-flags
+                if (d == "nodiscard") func_sym.nodiscard = true;
+                else if (d == "deprecated") func_sym.deprecated = true;
+                else if (d == "noreturn") func_sym.noreturn = true;
+            }
 
             for (const auto& param : func->parameters) {
                 func_sym.parameters.emplace_back(param.name, typeToString(param.type.get()));
@@ -1456,6 +1470,7 @@ void SemanticAnalyzer::analyzeProgram(Program* program) {
             ClassSymbol cls_sym;
             cls_sym.name = cls->name;
             cls_sym.base_class = cls->base_class;
+            cls_sym.is_final = cls->is_final;   // fix.py5:class-final-reg
             classes[cls->name] = cls_sym;
 
             // === FIX: Add class to global symbol table ===
@@ -1631,6 +1646,10 @@ void SemanticAnalyzer::analyzeStatement(Stmt* stmt) {
     }
     if (auto expr_stmt = dynamic_cast<ExprStmt*>(stmt)) {
         analyzeExpression(expr_stmt->expr.get());
+        if (auto ignored = dynamic_cast<CallExpr*>(expr_stmt->expr.get()))   // fix.py5:nodiscard
+            if (const FunctionSymbol* callee = calledSymbol(ignored); callee && callee->nodiscard)
+                warningAt("W0012", "the result of '" + callee->name + "' is ignored", ignored,
+                          "'" + callee->name + "' is marked @nodiscard; use the result, or assign it to '_ignored'");
     }
     else if (auto var_decl = dynamic_cast<VarDecl*>(stmt)) {
         analyzeVarDecl(var_decl);
@@ -2020,7 +2039,7 @@ void SemanticAnalyzer::analyzeFunction(FunctionDef* func) {
     // Every path through a function with a return type must return (or raise)
     const std::string declared_return = typeToString(func->return_type.get());
     if (declared_return != "void" && declared_return != "None" && declared_return != "auto" &&
-        func->name != "__init__" && !(func->name == "main" && !current_class) && !terminates(func->body) && !func->is_generator) {
+        func->name != "__init__" && !(func->name == "main" && !current_class) && !terminates(func->body) && !func->is_generator && !func->is_abstract) {   // fix.py5:abstract-return
         const int name_column = func->column + 4;   // after "def "
         if (!current_function->has_return) {
             warning("W0003", "function '" + func->name + "' is declared to return " + friendlyType(declared_return) +
@@ -2058,6 +2077,7 @@ void SemanticAnalyzer::analyzeClass(ClassDef* cls) {
 
     current_class = &classes[cls->name];
 
+    checkDecorators(cls);   // fix.py5:check-decorators
     // Method signatures and constructor members (also done before the second pass)
     registerClassMembers(cls);
 
@@ -2840,6 +2860,13 @@ void SemanticAnalyzer::registerMethods(ClassSymbol& sym, std::vector<std::unique
         m.has_return = false;
         m.generic = !method->type_params.empty();
         m.is_async = method->is_async;
+        for (const auto& d : method->decorators) {   // fix.py5:method-flags
+            if (d == "nodiscard") m.nodiscard = true;
+            else if (d == "deprecated") m.deprecated = true;
+            else if (d == "noreturn") m.noreturn = true;
+            else if (d == "final") m.is_final = true;
+            else if (d == "abstractmethod") m.is_abstract = true;
+        }
         m.line = method->line;
         for (const auto& param : method->parameters) {
             if (param.name == "self") continue;
@@ -3455,7 +3482,7 @@ bool SemanticAnalyzer::terminates(const std::vector<std::unique_ptr<Stmt>>& body
 // Control never continues past this statement (it returns, raises, exits or loops forever).
 bool SemanticAnalyzer::terminates(Stmt* s) {
     if (dynamic_cast<ReturnStmt*>(s) || dynamic_cast<RaiseStmt*>(s)) return true;
-    if (isTerminatingCall(s)) return true;
+    if (isTerminatingCall(s) || callsNoreturn(s)) return true;   // fix.py5:noreturn
     if (auto f = dynamic_cast<IfStmt*>(s)) {
         if (f->else_branch.empty() || !terminates(f->then_branch) || !terminates(f->else_branch)) return false;
         for (auto& e : f->elif_branches) if (!terminates(e.second)) return false;
@@ -3486,4 +3513,70 @@ bool SemanticAnalyzer::terminates(Stmt* s) {
     if (auto u = dynamic_cast<UnsafeBlock*>(s)) return terminates(u->body);
     if (auto b = dynamic_cast<Block*>(s)) return terminates(b->statements);
     return false;
+}
+// ---- decorators: @override, @final, @abstractmethod, @nodiscard, @deprecated, @noreturn (fix.py5:decorator-impl) ----
+
+const SemanticAnalyzer::FunctionSymbol* SemanticAnalyzer::calledSymbol(CallExpr* call) {
+    if (!call || call->is_subscript) return nullptr;
+    if (auto id = dynamic_cast<Identifier*>(call->callee.get())) {
+        auto fn = functions.find(id->name);
+        Symbol* bound = findSymbol(id->name);
+        if (fn != functions.end() && (!bound || bound->type == "function")) return &fn->second;
+        return nullptr;
+    }
+    if (auto member = dynamic_cast<MemberAccess*>(call->callee.get())) {
+        std::string type;
+        if (auto cid = dynamic_cast<Identifier*>(member->object.get())) {   // Counter.make(): a call through the class
+            Symbol* s = findSymbol(cid->name);
+            if (s && (s->type == "class" || s->type == "imported_symbol") && classes.count(cid->name)) type = cid->name;
+        }
+        if (type.empty()) type = objectTypeForMember(getExpressionType(member->object.get()));
+        if (classOf(type)) return findMethod(type, member->member);
+    }
+    return nullptr;
+}
+
+bool SemanticAnalyzer::callsNoreturn(Stmt* stmt) {
+    auto es = dynamic_cast<ExprStmt*>(stmt);
+    auto call = es ? dynamic_cast<CallExpr*>(es->expr.get()) : nullptr;
+    const FunctionSymbol* fn = calledSymbol(call);
+    return fn && fn->noreturn;
+}
+
+// The first abstract method (by name) that `cls` and its bases leave unimplemented; the most
+// derived definition of a name decides.
+std::string SemanticAnalyzer::abstractMethodOf(const std::string& cls) {
+    std::unordered_map<std::string, bool> decided;
+    std::string current = cls;
+    for (int depth = 0; depth < 64 && !current.empty(); ++depth) {
+        const ClassSymbol* c = classOf(current);
+        if (!c) break;
+        for (const auto& kv : c->methods) decided.emplace(kv.first, kv.second.is_abstract);   // never overwrites a derived entry
+        current = c->base_class;
+    }
+    std::string pending;
+    for (const auto& kv : decided)
+        if (kv.second && (pending.empty() || kv.first < pending)) pending = kv.first;
+    return pending;
+}
+
+void SemanticAnalyzer::checkDecorators(ClassDef* cls) {
+    const std::string& base = cls->base_class;
+    if (!base.empty())
+        if (const ClassSymbol* b = classOf(base); b && b->is_final)
+            error("E0128", "the class '" + base + "' is @final and cannot be inherited from", cls->line, cls->column + 6,
+                  "remove @final from '" + base + "', or do not derive from it", static_cast<int>(cls->name.size()));
+    for (auto& method : cls->methods) {
+        const bool wants_override =
+            std::find(method->decorators.begin(), method->decorators.end(), "override") != method->decorators.end();
+        const FunctionSymbol* inherited = base.empty() ? nullptr : findMethod(base, method->name);
+        if (inherited && inherited->is_final)
+            error("E0128", "'" + method->name + "' is @final in '" + base + "' and cannot be overridden",
+                  method->line, method->column + 4, "remove @final from the base method, or give this method another name",
+                  static_cast<int>(method->name.size()));
+        if (wants_override && !inherited && (base.empty() || classFullyKnown(base)))
+            error("E0127", "'" + method->name + "' is marked @override but no base class defines it",
+                  method->line, method->column + 4, "check the spelling, or remove @override",
+                  static_cast<int>(method->name.size()));
+    }
 }

@@ -1,0 +1,5 @@
+# expect-exit: 1
+# expect-stderr: after the end of the statement
+def main() -> int:
+    pass dads
+    return 0

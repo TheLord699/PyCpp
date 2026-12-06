@@ -36,6 +36,8 @@ private:
         bool kwvariadic = false;   /* fix.py3:kw-header */ // last parameter is **kwargs
         bool variadic = false;   /* fix.py2:kw-header */ // last parameter is *args
         bool is_async = false;   // async def: calling it gives a pycpp::Task<return_type>
+        bool is_abstract = false, is_final = false;          // fix.py5:symbol-flags
+        bool nodiscard = false, deprecated = false, noreturn = false;
         int line = 0;             // where it is defined (for notes)
     };
 
@@ -46,6 +48,7 @@ private:
         std::unordered_map<std::string, FunctionSymbol> methods;
         bool is_struct = false;  // ADD THIS LINE - distinguishes structs from classes
         bool is_enum = false;
+                bool is_final = false;   // fix.py5:class-final-flag
         std::vector<std::string> enum_members;
     };
 
@@ -90,6 +93,11 @@ private:
     void checkAliasing(CallExpr* call, const FunctionSymbol& fs, Expr* receiver);
     FunctionDef* current_def = nullptr;
     void checkLifetimes(FunctionDef* func);
+    // fix.py5:decorator-decls
+    const FunctionSymbol* calledSymbol(CallExpr* call);   // the user function or method a call refers to
+    bool callsNoreturn(Stmt* stmt);
+    std::string abstractMethodOf(const std::string& cls);   // an abstract method not yet implemented ("" if none)
+    void checkDecorators(ClassDef* cls);
 public:
     static bool& borrowCheck();           // --borrow-check / `# pycpp: borrow-check`: strict ownership rules
 private:   // the function being analysed (for parameter passing modes)

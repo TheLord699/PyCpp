@@ -367,8 +367,9 @@ bool PyCppParser::isValidAssignmentTarget(Expr* expr) {
 
 
 
-Token PyCppParser::peek() {
-    if (atEnd()) return Token(TokenType::END_OF_FILE, "", 0, 0);
+const Token& PyCppParser::peek() {   // fix.py5:peek-ref
+    static const Token eof(TokenType::END_OF_FILE, "", 0, 0);
+    if (atEnd()) return eof;
     return tokens[position];
 }
 
@@ -530,6 +531,90 @@ std::unique_ptr<Program> PyCppParser::parseProgram() {
 
     pycpp::debugLog() << "Finished parsing program with " << program->statements.size() << " statements" << std::endl;
     return program;
+}
+
+// ---- decorators on functions, @total_ordering (fix.py5:decorator-helpers) ----
+static void applyFreeFunctionDecorators(FunctionDef& fn, const std::vector<std::string>& decorators) {
+    for (const auto& d : decorators) {
+        if (d == "nodiscard" || d == "deprecated" || d == "noreturn") fn.decorators.push_back(d);
+        else throw std::runtime_error(withHint("the decorator '@" + d + "' cannot be used on a function outside a class",
+                                               "supported on functions: @nodiscard, @deprecated, @noreturn"));
+    }
+}
+
+// @total_ordering: __le__, __gt__ and __ge__ from __lt__ and __eq__ (ordinary AST nodes,
+// so the analyzer checks them like hand-written methods)
+static void applyTotalOrdering(ClassDef& cls) {
+    std::set<std::string> defined;
+    for (auto& m : cls.methods) defined.insert(m->name);
+    if (!defined.count("__lt__") || !defined.count("__eq__"))
+        throw std::runtime_error(withHint("@total_ordering needs both __lt__ and __eq__ in class '" + cls.name + "'",
+                                          "define them; __le__, __gt__ and __ge__ are generated from them"));
+    const int line = cls.line, column = cls.column;
+    auto ident = [&](const std::string& name) {
+        auto i = std::make_unique<Identifier>();
+        i->name = name;
+        i->line = line;
+        i->column = column;
+        return i;
+    };
+    auto selfCall = [&](const char* method) -> std::unique_ptr<Expr> {
+        auto call = std::make_unique<CallExpr>();
+        call->line = line;
+        call->column = column;
+        call->callee = std::make_unique<MemberAccess>(ident("self"), method, line, column);
+        call->arguments.push_back(ident("o"));
+        return call;
+    };
+    auto binary = [&](const char* op, std::unique_ptr<Expr> l, std::unique_ptr<Expr> r) -> std::unique_ptr<Expr> {
+        auto b = std::make_unique<BinaryOp>();
+        b->op = op;
+        b->line = line;
+        b->column = column;
+        b->left = std::move(l);
+        b->right = std::move(r);
+        return b;
+    };
+    auto negate = [&](std::unique_ptr<Expr> e) -> std::unique_ptr<Expr> {
+        auto u = std::make_unique<UnaryOp>();
+        u->op = "not";
+        u->line = line;
+        u->column = column;
+        u->operand = std::move(e);
+        return u;
+    };
+    auto make = [&](const char* name, std::unique_ptr<Expr> body) {
+        auto fn = std::make_unique<FunctionDef>();
+        fn->line = line;
+        fn->column = column;
+        fn->name = name;
+        auto ret_type = std::make_unique<BasicType>();
+        ret_type->name = "bool";
+        ret_type->line = line;
+        ret_type->column = column;
+        fn->return_type = std::move(ret_type);
+        auto self_type = std::make_unique<BasicType>();
+        self_type->name = "auto";
+        self_type->line = line;
+        self_type->column = column;
+        fn->parameters.emplace_back("self", std::move(self_type), nullptr);
+        auto other = std::make_unique<BasicType>();
+        other->name = cls.name;
+        other->is_reference = true;
+        other->is_const = true;
+        other->line = line;
+        other->column = column;
+        fn->parameters.emplace_back("o", std::move(other), nullptr);
+        auto ret = std::make_unique<ReturnStmt>();
+        ret->line = line;
+        ret->column = column;
+        ret->value = std::move(body);
+        fn->body.push_back(std::move(ret));
+        cls.methods.push_back(std::move(fn));
+    };
+    if (!defined.count("__le__")) make("__le__", binary("or", selfCall("__lt__"), selfCall("__eq__")));
+    if (!defined.count("__gt__")) make("__gt__", negate(binary("or", selfCall("__lt__"), selfCall("__eq__"))));
+    if (!defined.count("__ge__")) make("__ge__", negate(selfCall("__lt__")));
 }
 
 // ---- @dataclass (fix.py4:dataclass-helpers) ----
@@ -730,20 +815,32 @@ std::unique_ptr<Stmt> PyCppParser::parseTopLevelStatement() {
     // A decorator outside a class
     if (check(TokenType::UNKNOWN) && peek().value == "@") {
                 const std::vector<std::string> pycpp_decorators = parseDecorators();   // fix.py4:class-decorators
+                if (check(TokenType::DEF) || (check(TokenType::ASYNC) && checkNext(TokenType::DEF))) {   // fix.py5:decorated-function
+                    const bool decorated_async = check(TokenType::ASYNC);
+                    if (decorated_async) advance();
+                    advance();   // def
+                    auto decorated_fn = parseFunctionDef();
+                    decorated_fn->is_async = decorated_async;
+                    applyFreeFunctionDecorators(*decorated_fn, pycpp_decorators);
+                    return decorated_fn;
+                }
         if (check(TokenType::CLASS)) {
-            bool is_dataclass = false;
+            bool is_dataclass = false, is_final = false, is_total_ordering = false;   // fix.py5:class-decorators
             for (const auto& d : pycpp_decorators) {
                 if (d == "dataclass") is_dataclass = true;
-                else if (d == "final") { /* accepted marker */ }
+                else if (d == "final") is_final = true;   // fix.py5:class-final-marker
+                else if (d == "total_ordering") is_total_ordering = true;
                 else throw std::runtime_error(withHint("the class decorator '@" + d + "' is not supported yet by PyCPP",
-                                                       "supported class decorators: @dataclass, @final"));
+                                                       "supported class decorators: @dataclass, @final, @total_ordering" /* fix.py5:total-ordering-error */));
             }
             advance();   // class
             auto decorated = parseClassDef();
             if (is_dataclass) applyDataclass(*decorated);
+            decorated->is_final = is_final;   // fix.py5:class-final-set
+            if (is_total_ordering) applyTotalOrdering(*decorated);
             return decorated;
         }
-        throw std::runtime_error(withHint("decorators are only supported on classes (@dataclass) and on the methods of a class",
+        throw std::runtime_error(withHint("decorators are only supported on classes and functions",
                                           "remove the decorator, or move the function into a class"));
     }
 
@@ -1386,7 +1483,10 @@ std::unique_ptr<ClassDef> PyCppParser::parseClassDef() {
                                             });
                                     }
                                 }
-                                else if (d == "override" || d == "final" || d == "abstractmethod") {
+                                else if (d == "override" || d == "final" || d == "abstractmethod" || d == "nodiscard" ||
+                                         d == "deprecated" || d == "noreturn") {   // fix.py5:method-decorators
+                                    m.decorators.push_back(d);
+                                    if (d == "abstractmethod") m.is_abstract = true;
                                     // accepted markers: C++ virtual dispatch already overrides
                                 }
                                 else if (d == "property")
@@ -1394,7 +1494,7 @@ std::unique_ptr<ClassDef> PyCppParser::parseClassDef() {
                                                          "use a plain attribute (self.x) or a normal method"), m.line, m.column);
                                 else
                                     reportError(withHint("the decorator '@" + d + "' is not supported yet by PyCPP",
-                                                         "supported decorators: @staticmethod, @classmethod, @override, @final, @abstractmethod (and @dataclass on a class)"), m.line, m.column);
+                                                         "supported decorators: @staticmethod, @classmethod, @override, @final, @abstractmethod, @nodiscard, @deprecated, @noreturn (and @dataclass, @final, @total_ordering on a class)"), m.line, m.column);
                             }
                         }
                         pycpp::debugLog() << "Successfully parsed method: " << class_def->methods.back()->name << std::endl;
@@ -1588,7 +1688,7 @@ std::vector<std::string> PyCppParser::parseDecorators() {
         }
         if (check(TokenType::LPAREN))
             throw std::runtime_error(withHint("decorators with arguments are not supported yet by PyCPP",
-                                              "only a plain @staticmethod is supported"));
+                                              "write the decorator without arguments, for example @staticmethod or @deprecated"));
         if (!match(TokenType::NEWLINE))
             throw std::runtime_error("unexpected '" + peek().value + "' after the decorator; put the 'def' on the next line");
         handleIndentation();
@@ -2155,7 +2255,7 @@ std::unique_ptr<PassStmt> PyCppParser::parsePassStmt() {
     auto pass_stmt = std::make_unique<PassStmt>();
     pass_stmt->line = tokens[position - 1].line;
     pass_stmt->column = tokens[position - 1].column;
-    match(TokenType::NEWLINE);
+    expectStatementEnd();   // fix.py5:stmt-end-pass
     return pass_stmt;
 }
 
@@ -2163,7 +2263,7 @@ std::unique_ptr<BreakStmt> PyCppParser::parseBreakStmt() {
     auto break_stmt = std::make_unique<BreakStmt>();
     break_stmt->line = tokens[position - 1].line;
     break_stmt->column = tokens[position - 1].column;
-    match(TokenType::NEWLINE);
+    expectStatementEnd();   // fix.py5:stmt-end-break
     return break_stmt;
 }
 
@@ -2171,7 +2271,7 @@ std::unique_ptr<ContinueStmt> PyCppParser::parseContinueStmt() {
     auto continue_stmt = std::make_unique<ContinueStmt>();
     continue_stmt->line = tokens[position - 1].line;
     continue_stmt->column = tokens[position - 1].column;
-    match(TokenType::NEWLINE);
+    expectStatementEnd();   // fix.py5:stmt-end-continue
     return continue_stmt;
 }
 
@@ -3255,7 +3355,7 @@ std::unique_ptr<Stmt> PyCppParser::parseAssertStmt() {
     stmt->expr = std::move(call);
     stmt->line = keyword.line;
     stmt->column = keyword.column;
-    match(TokenType::NEWLINE);
+    expectStatementEnd();   // fix.py5:stmt-end-assert
     return stmt;
 }
 
@@ -3333,7 +3433,7 @@ std::unique_ptr<Stmt> PyCppParser::parseRaiseStmt() {
     if (!check(TokenType::NEWLINE) && !check(TokenType::DEDENT) && !atEnd()) {
         r->value = parseExpression();
     }
-    match(TokenType::NEWLINE);
+    expectStatementEnd();   // fix.py5:stmt-end-raise
     return r;
 }
 

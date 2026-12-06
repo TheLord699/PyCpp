@@ -1,0 +1,27 @@
+# expect-exit: 0
+# expect-stdout: 3
+# expect-stderr: warning[W0012]: the result of 'compute' is ignored
+# expect-stderr: warning[W0013]: 'old' is deprecated
+# expect-no-stderr: W0003
+@nodiscard
+def compute(n: int) -> int:
+    return n + 1
+
+@deprecated
+def old() -> int:
+    return 1
+
+@noreturn
+def die(code: int) -> void:
+    exit(code)
+
+def pick(n: int) -> int:
+    if n > 0:
+        return n
+    die(1)
+
+def main() -> int:
+    compute(1)
+    x = old()
+    print(compute(2) + x - 1 + pick(1) * 0 * 0)
+    return 0

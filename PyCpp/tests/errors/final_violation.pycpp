@@ -1,0 +1,13 @@
+# expect-exit: 1
+# expect-stderr: error[E0128]: 'go' is @final in 'A' and cannot be overridden
+class A:
+    @final
+    def go(self) -> void:
+        pass
+
+class B(A):
+    def go(self) -> void:
+        pass
+
+def main() -> int:
+    return 0

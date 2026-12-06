@@ -1,0 +1,9 @@
+# expect-exit: 0
+# expect-stdout: 16.5 15
+def main() -> int:
+    xs: list[float] = [1.5, 2.0]
+    total = sum(xs, 13.0)
+    ys: list[int] = [1, 2, 3, 4, 5]
+    shuffle(ys)
+    print(total, sum(ys))
+    return 0

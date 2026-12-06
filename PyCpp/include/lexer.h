@@ -113,6 +113,7 @@ private:
     Token readNumber();
     Token readString();
     Token readFString();
+        Token readRawString();   // fix.py5:raw-string
     Token readIdentifier();
     Token readOperator();
 

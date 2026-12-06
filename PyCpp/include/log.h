@@ -23,6 +23,8 @@ protected:
 inline std::ostream& debugLog() {
     static NullBuffer null_buffer;
     static std::ostream null_stream(&null_buffer);
+    static const bool pycpp_null_ready = (null_stream.setstate(std::ios_base::badbit), true);   // fix.py5:log: skip formatting
+    (void)pycpp_null_ready;
     return verboseFlag() ? std::cout : null_stream;
 }
 

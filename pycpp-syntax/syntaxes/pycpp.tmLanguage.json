@@ -40,7 +40,7 @@
       "patterns": [
         {
           "name": "meta.decorator.pycpp",
-          "match": "^\\s*(@)(dataclass|final|override|abstractmethod|staticmethod|classmethod|property)\\b",
+          "match": "^\\s*(@)(dataclass|final|override|abstractmethod|staticmethod|classmethod|property|total_ordering|nodiscard|deprecated|noreturn)\\b",
           "captures": {
             "1": { "name": "punctuation.decorator.pycpp" },
             "2": { "name": "entity.name.function.decorator.pycpp" }

@@ -1,0 +1,22 @@
+# expect-exit: 0
+# expect-stdout: woof 4
+class Animal:
+    @abstractmethod
+    def sound(self) -> str:
+        pass
+
+    def legs(self) -> int:
+        return 4
+
+class Dog(Animal):
+    @override
+    def sound(self) -> str:
+        return "woof"
+
+def speak(a: &Animal) -> void:
+    print(a.sound(), a.legs())
+
+def main() -> int:
+    d = Dog()
+    speak(d)
+    return 0

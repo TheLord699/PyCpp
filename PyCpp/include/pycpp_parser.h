@@ -23,7 +23,7 @@ private:
     std::vector<std::unique_ptr<Stmt>> pending_statements; // extra imports from `import a, b`
 
     // Helper methods
-    Token peek();
+    const Token& peek();   // fix.py5:peek-ref (was a by-value copy on every check())
     Token advance();
     bool match(TokenType type);
     bool check(TokenType type);

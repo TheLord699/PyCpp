@@ -410,6 +410,8 @@ public:
     bool is_async = false;       // async def: calling it returns a pycpp::Task<T>
     bool is_generator = false;   // contains yield: returns the list of everything yielded
     bool is_static = false;      // @staticmethod
+    bool is_abstract = false;    // @abstractmethod: pure virtual, the body is ignored   (fix.py5:fn-decorators)
+    std::vector<std::string> decorators;   // kept for analyzer/codegen: override, final, abstractmethod, nodiscard, deprecated, noreturn
     std::vector<Parameter> parameters;
     std::unique_ptr<Type> return_type;
     std::vector<std::unique_ptr<Stmt>> body;
@@ -421,6 +423,7 @@ public:
     std::string name;
     std::vector<std::string> type_params; // class C[T]:
     std::string base_class;
+    bool is_final = false;   // @final class   (fix.py5:class-final)
     std::vector<std::unique_ptr<VarDecl>> attributes;
     std::vector<std::unique_ptr<FunctionDef>> methods;
     void accept(ASTVisitor& visitor) override;

@@ -1,0 +1,10 @@
+# expect-exit: 1
+# expect-stderr: error[E0126]: cannot create an object of the abstract class 'Shape'
+class Shape:
+    @abstractmethod
+    def area(self) -> float:
+        pass
+
+def main() -> int:
+    s = Shape()
+    return 0

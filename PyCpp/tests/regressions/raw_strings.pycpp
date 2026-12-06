@@ -1,0 +1,7 @@
+# expect-exit: 0
+# expect-stdout: a\nb C:\temp 6
+def main() -> int:
+    s = r"a\nb"
+    p = r"C:\temp"
+    print(s, p, len(r"\d\d\d"))
+    return 0

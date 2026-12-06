@@ -155,6 +155,16 @@ inline const CodeInfo* codeTable(size_t& count) {
          "with mem.free, add `defer mem.free(p)` right after allocating, or use box[T]."},
 
         // ---- modules and the build (E02xx) ----
+        {"E0126", "abstract-instance", "an object of a class with abstract methods is created",   // fix.py5:E0126
+         "A method marked @abstractmethod is pure virtual: it has no body, so an object of its\n"
+         "class (or of a subclass that does not implement it) cannot exist. Create an instance\n"
+         "of a subclass that implements every abstract method."},
+        {"E0127", "bad-override", "@override on a method that overrides nothing",
+         "@override promises that a base class defines a method of the same name. Check the\n"
+         "spelling, or remove the decorator."},
+        {"E0128", "final-violation", "a @final method is overridden or a @final class is inherited",
+         "@final on a method forbids overriding it in a subclass; @final on a class forbids\n"
+         "deriving from it."},
         {"E0201", "module-not-found", "an imported module cannot be found",
          "Modules are looked up next to the importing file and in the -I search paths, as\n"
          "<name>.pycpp or <name>/__init__.pycpp."},
@@ -209,6 +219,11 @@ inline const CodeInfo* codeTable(size_t& count) {
          "A pointer from mem.alloc is never freed, returned or handed over in this function.\n"
          "Free it with mem.free(p), write `defer mem.free(p)` right after allocating, or use\n"
          "box[T], which frees itself."},
+         {"W0012", "ignored-result", "the result of a @nodiscard function is ignored",   // fix.py5:W0012
+          "The function is marked @nodiscard because its result matters (an error code, a new\n"
+          "value, ...). Use the result, or assign it to a name starting with '_' on purpose."},
+         {"W0013", "deprecated", "a @deprecated function is called",
+          "The function is marked @deprecated. Switch to its replacement; every call is reported."},
     };
     count = sizeof(table) / sizeof(table[0]);
     return table;

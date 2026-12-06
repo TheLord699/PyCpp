@@ -1,0 +1,18 @@
+# expect-exit: 0
+# expect-stdout: True True False False True
+@total_ordering
+class Ver:
+    def __init__(self, n: int):
+        self.n: int = n
+
+    def __lt__(self, o: Ver) -> bool:
+        return self.n < o.n
+
+    def __eq__(self, o: Ver) -> bool:
+        return self.n == o.n
+
+def main() -> int:
+    a = Ver(1)
+    b = Ver(2)
+    print(a < b, a <= b, a > b, a >= b, a <= Ver(1))
+    return 0

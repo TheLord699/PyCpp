@@ -126,6 +126,10 @@ Token Lexer::readString() {
             case '\\': str += '\\'; break;
             case '"': str += '"'; break;
             case '\'': str += '\''; break;
+            case 'a': str += '\a'; break;   // fix.py5:escapes
+            case 'b': str += '\b'; break;
+            case 'f': str += '\f'; break;
+            case 'v': str += '\v'; break;
             default: str += '\\'; str += peek(); break;
             }
             advance();
@@ -166,6 +170,28 @@ Token Lexer::readFString() {
         return Token(TokenType::UNKNOWN, "unterminated string literal", start_line, start_column);
     advance();                    // closing quote
     return Token(TokenType::FSTRING, raw, start_line, start_column);
+}
+
+// r"C:\temp": no escape processing   (fix.py5:raw-string-def)
+Token Lexer::readRawString() {
+    const int start_line = line;
+    const int start_column = column;
+    advance();                     // r
+    const char quote = advance();
+    std::string str;
+    while (peek() != quote && peek() != '\0' && peek() != '\n') {
+        if (peek() == '\\') {
+            str += advance();
+            if (peek() != '\0' && peek() != '\n') str += advance();
+        }
+        else {
+            str += advance();
+        }
+    }
+    if (peek() != quote)
+        return Token(TokenType::UNKNOWN, "unterminated string literal", start_line, start_column);
+    advance();
+    return Token(TokenType::STRING_LITERAL, str, start_line, start_column);
 }
 
 Token Lexer::readIdentifier() {
@@ -691,6 +717,10 @@ std::vector<Token> Lexer::tokenize() {
         const size_t count_before = tokens.size();
         if (std::isdigit(static_cast<unsigned char>(c))) {
             tokens.push_back(readNumber());
+        }
+        else if ((c == 'r' || c == 'R') && position + 1 < source.length() &&   // fix.py5:raw-string-dispatch
+                 (source[position + 1] == '"' || source[position + 1] == '\'')) {
+            tokens.push_back(readRawString());
         }
         else if ((c == 'f' || c == 'F') && position + 1 < source.length() &&
                  (source[position + 1] == '"' || source[position + 1] == '\'')) {

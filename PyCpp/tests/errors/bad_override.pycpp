@@ -1,0 +1,13 @@
+# expect-exit: 1
+# expect-stderr: error[E0127]: 'speed' is marked @override but no base class defines it
+class A:
+    def go(self) -> void:
+        pass
+
+class B(A):
+    @override
+    def speed(self) -> void:
+        pass
+
+def main() -> int:
+    return 0

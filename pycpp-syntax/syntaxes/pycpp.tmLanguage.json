@@ -8,6 +8,7 @@
   "patterns": [
     { "include": "#comments" },
     { "include": "#decorators" },
+    { "include": "#triple-strings" },
     { "include": "#f-strings" },
     { "include": "#strings" },
     { "include": "#header-imports" },
@@ -53,6 +54,18 @@
             "1": { "name": "punctuation.decorator.pycpp" },
             "2": { "name": "entity.name.function.decorator.pycpp.invalid" }
           }
+        }
+      ]
+    },
+    "triple-strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.pycpp",
+          "begin": "(?i)(?:\\b(?:rf|fr|r|f))?(\"\"\"|''')",
+          "end": "\\1",
+          "patterns": [
+            { "name": "constant.character.escape.pycpp", "match": "\\\\." }
+          ]
         }
       ]
     },

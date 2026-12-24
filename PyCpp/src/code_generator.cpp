@@ -30,6 +30,32 @@ std::map<std::string, std::vector<std::string>>& enumRegistry() {   // enum name
     static std::map<std::string, std::vector<std::string>> registry;
     return registry;
 }
+std::map<std::string, Expr*>& constantRegistry() {   // constexpr name -> its value
+    static std::map<std::string, Expr*> registry;
+    return registry;
+}
+// Can C++ evaluate this at compile time? Calls such as sqrt() or len(), strings and
+// collections cannot: those constants become `inline const`.
+bool isConstantExpression(Expr* e, int depth = 0) {
+    if (!e || depth > 32) return false;
+    if (dynamic_cast<IntLiteral*>(e) || dynamic_cast<FloatLiteral*>(e) || dynamic_cast<BoolLiteral*>(e)) return true;
+    auto next = [&](Expr* x) { return isConstantExpression(x, depth + 1); };
+    if (auto id = dynamic_cast<Identifier*>(e)) {
+        auto it = constantRegistry().find(id->name);
+        return it == constantRegistry().end() || next(it->second);   // unknown: a C++ constant
+    }
+    if (auto u = dynamic_cast<UnaryOp*>(e)) return u->op != "&" && u->op != "*" && next(u->operand.get());
+    if (auto b = dynamic_cast<BinaryOp*>(e))
+        return b->op != "**" && b->seq_op.empty() && next(b->left.get()) && next(b->right.get());
+    if (auto t = dynamic_cast<TernaryOp*>(e))
+        return next(t->condition.get()) && next(t->then_expr.get()) && next(t->else_expr.get());
+    if (auto c = dynamic_cast<CallExpr*>(e)) {
+        auto id = dynamic_cast<Identifier*>(c->callee.get());
+        return id && !c->is_subscript && c->arguments.size() == 1 &&
+               (id->name == "int" || id->name == "float" || id->name == "bool") && next(c->arguments[0].get());
+    }
+    return false;
+}
 std::set<std::string>& enumAliasRegistry() {   // enums in which two members share a value
     static std::set<std::string> registry;
     return registry;
@@ -50,6 +76,8 @@ void pycpp::registerClasses(Program* program) {
     // [fix.py] Also records the declared type of every member (and covers structs), so the
     // code generator can tell which member accesses go through a pointer and need '->'.
     for (auto& stmt : program->statements) {
+        if (auto constant = dynamic_cast<ConstexprDef*>(stmt.get()))
+            constantRegistry()[constant->name] = constant->value.get();
         if (auto en = dynamic_cast<EnumDef*>(stmt.get())) {
             enumRegistry()[en->name] = en->members;
             {   // aliased values would give a switch two identical labels
@@ -168,7 +196,7 @@ bool pycpp::hasMember(const std::string& cls, const std::string& member) {
     return false;
 }
 
-void pycpp::resetClassRegistry() { classRegistry().clear(); enumRegistry().clear(); enumAliasRegistry().clear(); functionReturns().clear(); }
+void pycpp::resetClassRegistry() { classRegistry().clear(); enumRegistry().clear(); enumAliasRegistry().clear(); functionReturns().clear(); constantRegistry().clear(); }
 
 bool pycpp::hasClass(const std::string& name) { return classRegistry().count(name) > 0; }
 
@@ -745,6 +773,14 @@ std::string CodeGenerator::cppTypeText(const std::string& type) {
 // An expression something iterates over: a string literal becomes a std::string (iterating
 // a C++ string literal would also visit its terminating '\0'), a list literal a std::vector.
 void CodeGenerator::generateIterable(Expr* e) {
+    if (e->iterates_str) {   // for ch in s: each item is a 1-character str
+        useRuntime();
+        require("string");
+        output << "pycpp::chars(";
+        generateExpression(e);
+        output << ")";
+        return;
+    }
     if (auto id = dynamic_cast<Identifier*>(e); id && pycpp::isEnum(id->name) && !lookupVar(id->name)) {
         output << "pycpp_enum_members(" << id->name << "{})";   // for d in Direction
         return;
@@ -804,7 +840,7 @@ bool CodeGenerator::usesSelf(Expr* expr) {
         return false;
     }
     if (auto fs = dynamic_cast<FString*>(expr)) {
-        for (auto& part : fs->parts) if (usesSelf(part.expr.get())) return true;
+        for (auto& part : fs->parts) if (usesSelf(part.expr.get()) || usesSelf(part.spec_expr.get())) return true;
         return false;
     }
     if (auto lambda = dynamic_cast<Lambda*>(expr)) return usesSelf(lambda->body.get());
@@ -1817,6 +1853,14 @@ void CodeGenerator::generateVarDecl(VarDecl* var) {
                 }
             }
 
+            if (auto basic = dynamic_cast<BasicType*>(var->type.get()); basic && basic->name == "char") {
+                useRuntime();
+                output << "pycpp::to_char(";
+                generateExpression(var->value.get());
+                output << ");\n";
+                return;
+            }
+
             // Default case - no special conversion needed
             generateExpression(var->value.get());
         }
@@ -1894,6 +1938,15 @@ void CodeGenerator::generateExpression(Expr* expr) {
         output << "/* null expression */";
         return;
     }
+    if (expr->truthy) {
+        useRuntime();
+        expr->truthy = false;
+        output << "pycpp::to_bool(";
+        generateExpression(expr);
+        output << ")";
+        expr->truthy = true;
+        return;
+    }
     if (auto comp = dynamic_cast<Comprehension*>(expr)) { generateComprehension(comp); return; }
     if (auto fs = dynamic_cast<FString*>(expr)) { generateFString(fs); return; }
     if (auto lambda = dynamic_cast<Lambda*>(expr)) { generateLambda(lambda); return; }
@@ -1928,6 +1981,14 @@ void CodeGenerator::generateExpression(Expr* expr) {
             const bool for_update = subscript_update; // ... or of `x[i] += v`
             subscript_write = false;
             subscript_update = false;
+            if (call_expr->str_item) {
+                output << "pycpp::str_at(";
+                generateExpression(call_expr->callee.get());
+                output << ", ";
+                generateExpression(call_expr->arguments[0].get());
+                output << ")";
+                return;
+            }
             // t[0] on a tuple -> std::get<0>(t)
             if (auto tuple_index = dynamic_cast<IntLiteral*>(call_expr->arguments[0].get())) {
                 const TypeInfo callee_info = exprTypeInfo(call_expr->callee.get());
@@ -2246,7 +2307,7 @@ void CodeGenerator::generateExpression(Expr* expr) {
             }
             // int("42"), float("3.5"), str(x), bool(x): resolved by argument type in the runtime
             useRuntime();
-            output << "pycpp::to_" << function_name << "(";
+            output << "pycpp::to_" << function_name << "(" << listLiteralPrefix(call_expr->arguments[0].get());
             generateExpression(call_expr->arguments[0].get());
             if (function_name == "int" && call_expr->arguments.size() >= 2) {   // int(text, base)
                 output << ", ";
@@ -2356,81 +2417,35 @@ void CodeGenerator::generateExpression(Expr* expr) {
                 output << "[](const auto& x) { return static_cast<int>(x.size()); }";
             else generateExpression(key);
             useRuntime();   // pycpp::unconst
-            output << "; return *std::" << function_name
+            useRuntime();
+            output << "; pycpp::require_items(pycpp_c, \"" << function_name << "\"); return *std::" << function_name
                    << "_element(pycpp_c.begin(), pycpp_c.end(), [&](const auto& a, const auto& b) { "
                       "return pycpp_key(pycpp::unconst(a)) < pycpp_key(pycpp::unconst(b)); }); }()";
             return;
         }
-        else if ((function_name == "min" || function_name == "max" || function_name == "sum") &&
-                 call_expr->arguments.size() == 1) {
-            // The argument is evaluated once. Calling it twice (for begin() and end())
-            // would iterate two different temporaries, e.g. for range(5).
-            output << lambdaCapture() << "() { auto&& pycpp_c = ";
-            generateIterable(call_expr->arguments[0].get());
-            if (function_name == "sum")
-                output << "; return std::accumulate(pycpp_c.begin(), pycpp_c.end(), "
-                          "std::decay_t<decltype(*pycpp_c.begin())>{}); }()";
-            else
-                output << "; return *std::" << function_name
-                       << "_element(pycpp_c.begin(), pycpp_c.end()); }()";
-            return;
-        }
-        else if (function_name == "min") {
-            if (call_expr->arguments.size() == 1) {
-                output << "*std::min_element((";
-                generateExpression(call_expr->arguments[0].get());
-                output << ").begin(), (";
-                generateExpression(call_expr->arguments[0].get());
-                output << ").end())";
+        else if (function_name == "min" || function_name == "max") {
+            useRuntime();
+            if (call_expr->arguments.empty()) { output << "0"; return; }
+            output << "pycpp::" << function_name << (call_expr->arguments.size() == 1 ? "_item(" : "_of(");
+            for (size_t i = 0; i < call_expr->arguments.size(); ++i) {
+                if (i > 0) output << ", ";
+                if (call_expr->arguments.size() == 1) generateIterable(call_expr->arguments[i].get());
+                else generateExpression(call_expr->arguments[i].get());
             }
-            else if (call_expr->arguments.size() > 1) {
-                output << "std::min({";
-                for (size_t i = 0; i < call_expr->arguments.size(); ++i) {
-                    generateExpression(call_expr->arguments[i].get());
-                    if (i < call_expr->arguments.size() - 1) output << ", ";
-                }
-                output << "})";
-            }
-            else {
-                output << "0";
-            }
-            return;
-        }
-        else if (function_name == "max") {
-            if (call_expr->arguments.size() == 1) {
-                output << "*std::max_element((";
-                generateExpression(call_expr->arguments[0].get());
-                output << ").begin(), (";
-                generateExpression(call_expr->arguments[0].get());
-                output << ").end())";
-            }
-            else if (call_expr->arguments.size() > 1) {
-                output << "std::max({";
-                for (size_t i = 0; i < call_expr->arguments.size(); ++i) {
-                    generateExpression(call_expr->arguments[i].get());
-                    if (i < call_expr->arguments.size() - 1) output << ", ";
-                }
-                output << "})";
-            }
-            else {
-                output << "0";
-            }
+            output << ")";
             return;
         }
         else if (function_name == "sum") {
-            if (call_expr->arguments.size() > 0) {
-                output << "std::accumulate((";
-                generateExpression(call_expr->arguments[0].get());
-                output << ").begin(), (";
-                generateExpression(call_expr->arguments[0].get());
-                output << ").end(), ";   // fix.py5:sum-start: sum(xs, start) honours its start value
-                if (call_expr->arguments.size() > 1) generateExpression(call_expr->arguments[1].get());
-                else output << "0";
-                output << ")";
+            if (call_expr->arguments.empty()) { output << "0"; return; }
+            useRuntime();
+            output << "pycpp::sum_of(";
+            generateIterable(call_expr->arguments[0].get());
+            if (call_expr->arguments.size() > 1) {
+                output << ", ";
+                Expr* from = argOrKeyword(call_expr, 1, "start");
+                generateExpression(from ? from : call_expr->arguments[1].get());
             }
-            else {
-                output << "0";
-            }
+            output << ")";
             return;
         }
         else if (function_name == "abs") {
@@ -2469,16 +2484,32 @@ void CodeGenerator::generateExpression(Expr* expr) {
             return;
         }
         else if (function_name == "pow") {
-            if (call_expr->arguments.size() >= 2) {
-                output << "std::pow(";
-                generateExpression(call_expr->arguments[0].get());
+            if (call_expr->arguments.size() < 2) { output << "1"; return; }
+            useRuntime();
+            const bool three = call_expr->arguments.size() == 3;
+            const bool real = !three && isNegativeIntLiteral(call_expr->arguments[1].get());
+            output << (three ? "pycpp::powmod(" : "pycpp::power(");
+            if (real) output << "static_cast<double>(";
+            generateExpression(call_expr->arguments[0].get());
+            if (real) output << ")";
+            for (size_t i = 1; i < call_expr->arguments.size(); ++i) {
                 output << ", ";
-                generateExpression(call_expr->arguments[1].get());
-                output << ")";
+                generateExpression(call_expr->arguments[i].get());
             }
-            else {
-                output << "1";
+            output << ")";
+            return;
+        }
+        else if (function_name == "random" || function_name == "uniform" || function_name == "hash" ||
+                 function_name == "reduce") {
+            useRuntime();
+            output << "pycpp::" << (function_name == "hash" ? "hash_of" : function_name == "reduce" ? "reduce"
+                                    : function_name == "random" ? "random_unit" : "uniform") << "(";
+            for (size_t i = 0; i < call_expr->arguments.size(); ++i) {
+                if (i > 0) output << ", ";
+                if (function_name == "reduce" && i == 1) generateIterable(call_expr->arguments[i].get());
+                else generateExpression(call_expr->arguments[i].get());
             }
+            output << ")";
             return;
         }
         else if (function_name == "sqrt") {
@@ -2590,52 +2621,30 @@ void CodeGenerator::generateExpression(Expr* expr) {
             return;
         }
         else if (function_name == "chr") {
-            if (call_expr->arguments.size() > 0) {
-                output << "static_cast<char>(";
-                generateExpression(call_expr->arguments[0].get());
-                output << ")";
-            }
-            else {
-                output << "'\\0'";
-            }
+            require("string");
+            output << "std::string(1, static_cast<char>(";
+            if (call_expr->arguments.empty()) output << "0";
+            else generateExpression(call_expr->arguments[0].get());
+            output << "))";
             return;
         }
         else if (function_name == "ord") {
-            if (call_expr->arguments.size() > 0) {
-                output << "static_cast<int>(";
-                generateExpression(call_expr->arguments[0].get());
-                output << ")";
-            }
-            else {
-                output << "0";
-            }
+            if (call_expr->arguments.empty()) { output << "0"; return; }
+            useRuntime();
+            output << "pycpp::ord(";
+            generateExpression(call_expr->arguments[0].get());
+            output << ")";
             return;
         }
-        else if (function_name == "range") {
-            if (call_expr->arguments.size() == 1) {
-                output << lambdaCapture() << "() { std::vector<int> result; for(int i = 0; i < ";
-                generateExpression(call_expr->arguments[0].get());
-                output << "; i++) result.push_back(i); return result; }()";
+        else if (function_name == "range") {   // range() used as a value (loops never get here)
+            useRuntime();
+            require("vector");
+            output << "pycpp::range(";
+            for (size_t i = 0; i < call_expr->arguments.size(); ++i) {
+                if (i > 0) output << ", ";
+                generateExpression(call_expr->arguments[i].get());
             }
-            else if (call_expr->arguments.size() == 2) {
-                output << lambdaCapture() << "() { std::vector<int> result; for(int i = ";
-                generateExpression(call_expr->arguments[0].get());
-                output << "; i < ";
-                generateExpression(call_expr->arguments[1].get());
-                output << "; i++) result.push_back(i); return result; }()";
-            }
-            else if (call_expr->arguments.size() == 3) {
-                output << lambdaCapture() << "() { std::vector<int> result; for(int i = ";
-                generateExpression(call_expr->arguments[0].get());
-                output << "; i < ";
-                generateExpression(call_expr->arguments[1].get());
-                output << "; i += ";
-                generateExpression(call_expr->arguments[2].get());
-                output << ") result.push_back(i); return result; }()";
-            }
-            else {
-                output << "std::vector<int>()";
-            }
+            output << ")";
             return;
         }
         else if (function_name == "sorted" && (keywordValue(call_expr, "key") || keywordValue(call_expr, "reverse"))) {   /* fix.py2:sorted-key */
@@ -3088,6 +3097,20 @@ void CodeGenerator::generateExpression(Expr* expr) {
 
         // Python sequence operations (marked by the analyzer): runtime helpers, since
         // std::vector has no + or *, and "-" * 3 would be pointer arithmetic in C++
+        if (bin_op->seq_op == "or_value" || bin_op->seq_op == "and_value") {
+            useRuntime();
+            output << lambdaCapture() << "() { ";
+            if (bin_op->seq_type == "std::string") output << "std::string";
+            else output << "auto";
+            output << " pycpp_v = " << listLiteralPrefix(bin_op->left.get());
+            generateExpression(bin_op->left.get());
+            output << "; if (" << (bin_op->seq_op == "or_value" ? "" : "!")
+                   << "pycpp::to_bool(pycpp_v)) return pycpp_v; return decltype(pycpp_v)("
+                   << listLiteralPrefix(bin_op->right.get());
+            generateExpression(bin_op->right.get());
+            output << "); }()";
+            return;
+        }
         if (!bin_op->seq_op.empty()) {
             useRuntime();
             // A list literal operand needs a type to be passed to a template
@@ -3647,7 +3670,12 @@ void CodeGenerator::visit(TemplateDef& node) {
 }
 
 void CodeGenerator::visit(ConstexprDef& node) {
-    output << getIndent() << "constexpr ";
+    static const std::set<std::string> literal_types = {
+        "int", "float", "double", "bool", "char", "int8_t", "int16_t", "int32_t", "int64_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t" };
+    auto basic = dynamic_cast<BasicType*>(node.type.get());
+    const bool compile_time = basic && literal_types.count(basic->name) && isConstantExpression(node.value.get());
+    output << getIndent() << (compile_time ? "constexpr " : "inline const ");
     generateType(node.type.get());
     output << " " << node.name << " = ";
     if (node.value) {
@@ -4452,7 +4480,8 @@ void CodeGenerator::generateFString(FString* fs) {
         if (!part.debug_text.empty()) output << "std::string(\"" << cppEscape(part.debug_text) << "\") + ";
         const std::string value = exprToString(part.expr.get());
         std::string text = part.conversion == 'r' ? "pycpp::to_repr(" + value + ")" : value;
-        if (!part.spec.empty()) output << "pycpp::format_spec(" << text << ", \"" << cppEscape(part.spec) << "\")";
+        if (part.spec_expr) output << "pycpp::format_spec(" << text << ", " << exprToString(part.spec_expr.get()) << ")";
+        else if (!part.spec.empty()) output << "pycpp::format_spec(" << text << ", \"" << cppEscape(part.spec) << "\")";
         else if (part.conversion == 'r') output << text;
         else output << "pycpp::to_str(" << value << ")";
     }

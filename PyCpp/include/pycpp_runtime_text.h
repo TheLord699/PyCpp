@@ -398,7 +398,7 @@ inline bool only_blank(std::string_view s, std::size_t from) noexcept {
 }
 
 template<class R = int, class T>
-R to_int(const T& value) {
+constexpr R to_int(const T& value) {
     if constexpr (is_text<T>) {
         const std::string s(value);
         const char* first = s.data();
@@ -492,7 +492,7 @@ R to_int(const T& value, B base_in) {
 }
 
 template<class T>
-double to_double(const T& value) {
+constexpr double to_double(const T& value) {
     if constexpr (is_text<T>) {
         const std::string s(value);
         const char* begin = s.data();
@@ -524,10 +524,10 @@ double to_double(const T& value) {
 }
 
 template<class T>
-float to_float(const T& value) { return static_cast<float>(to_double(value)); }
+constexpr float to_float(const T& value) { return static_cast<float>(to_double(value)); }
 
 template<class T>
-bool to_bool(const T& value) {
+constexpr bool to_bool(const T& value) {
     if constexpr (is_text<T>) return !std::string(value).empty();
     else if constexpr (requires { value.size(); value.begin(); }) return !value.empty();
     else return static_cast<bool>(value);
@@ -1897,6 +1897,108 @@ decltype(auto) py_rindex(T&& obj, A&&... args) {
 #undef PYCPP_STR_TEST
 #undef PYCPP_STRIP
 #undef PYCPP_PAD
+
+// -----------------------------------------------------------------------------
+// str items, min/max/sum, range, pow(a, b, m), random, hash, reduce
+// -----------------------------------------------------------------------------
+
+inline std::vector<std::string> chars(const std::string& s) {
+    std::vector<std::string> out;
+    out.reserve(s.size());
+    for (char c : s) out.emplace_back(1, c);
+    return out;
+}
+inline std::string str_at(const std::string& s, long long index) {
+    const long long n = static_cast<long long>(s.size());
+    const long long i = index < 0 ? index + n : index;
+    if (i < 0 || i >= n) fail("IndexError", "string index out of range");
+    return std::string(1, s[static_cast<std::size_t>(i)]);
+}
+inline char to_char(char c) { return c; }
+inline char to_char(const std::string& s) {
+    if (s.size() != 1) fail("TypeError", "expected a character, but found a string of length " + std::to_string(s.size()));
+    return s[0];
+}
+inline int ord(char c) { return static_cast<unsigned char>(c); }
+inline int ord(const std::string& s) { return ord(to_char(s)); }
+
+template<class C> void require_items(const C& c, const char* what) {
+    if (c.begin() == c.end()) fail("ValueError", std::string(what) + "() arg is an empty sequence");
+}
+template<class C> auto min_item(const C& c) { require_items(c, "min"); return *std::min_element(c.begin(), c.end()); }
+template<class C> auto max_item(const C& c) { require_items(c, "max"); return *std::max_element(c.begin(), c.end()); }
+
+// string literals compare as strs, not as pointers
+template<class T> using item_t = std::conditional_t<is_text<std::decay_t<T>>, std::string, std::decay_t<T>>;
+template<class A, class... B> auto min_of(const A& a, const B&... b) {
+    using R = std::common_type_t<item_t<A>, item_t<B>...>;
+    R best(a);
+    ((best = static_cast<R>(b) < best ? static_cast<R>(b) : best), ...);
+    return best;
+}
+template<class A, class... B> auto max_of(const A& a, const B&... b) {
+    using R = std::common_type_t<item_t<A>, item_t<B>...>;
+    R best(a);
+    ((best = best < static_cast<R>(b) ? static_cast<R>(b) : best), ...);
+    return best;
+}
+template<class C> auto sum_of(const C& c) {
+    using E = std::decay_t<decltype(*c.begin())>;
+    std::conditional_t<std::is_same_v<E, bool>, long long, E> total{};
+    for (const auto& x : c) total += x;
+    return total;
+}
+template<class C, class S> auto sum_of(const C& c, S start) {
+    std::common_type_t<std::decay_t<decltype(*c.begin())>, S> total = start;
+    for (const auto& x : c) total += x;
+    return total;
+}
+
+inline std::vector<int> range(long long start, long long stop, long long step = 1) {
+    if (step == 0) fail("ValueError", "range() arg 3 must not be zero");
+    std::vector<int> out;
+    for (long long i = start; step > 0 ? i < stop : i > stop; i += step) out.push_back(static_cast<int>(i));
+    return out;
+}
+inline std::vector<int> range(long long stop) { return range(0, stop); }
+
+inline long long powmod(long long base, long long exp, long long mod) {
+    if (mod == 0) fail("ValueError", "pow() 3rd argument cannot be 0");
+    if (exp < 0) fail("ValueError", "pow() with a modulus needs a non-negative exponent");
+    if (mod > 3037000499LL || mod < -3037000499LL) fail("OverflowError", "pow() modulus is too large");
+    long long result = mod_number(1LL, mod);
+    base = mod_number(base, mod);
+    while (exp > 0) {
+        if (exp & 1) result = mod_number(result * base, mod);
+        exp >>= 1;
+        if (exp) base = mod_number(base * base, mod);
+    }
+    return result;
+}
+
+inline std::mt19937& random_engine() {
+    static thread_local std::mt19937 engine{std::random_device{}()};
+    return engine;
+}
+inline double random_unit() { return std::uniform_real_distribution<double>(0.0, 1.0)(random_engine()); }
+inline double uniform(double a, double b) { return a + (b - a) * random_unit(); }
+
+template<class T> long long hash_of(const T& value) {
+    if constexpr (is_text<T>) return static_cast<long long>(key_hash{}(std::string(value)));
+    else return static_cast<long long>(key_hash{}(value));
+}
+
+template<class F, class C> auto reduce(F&& f, const C& c) {
+    auto it = c.begin();
+    if (it == c.end()) fail("TypeError", "reduce() of empty sequence with no initial value");
+    std::decay_t<decltype(*it)> total = *it;
+    for (++it; it != c.end(); ++it) total = f(total, *it);
+    return total;
+}
+template<class F, class C, class T> auto reduce(F&& f, const C& c, T start) {
+    for (const auto& x : c) start = f(start, x);
+    return start;
+}
 
 // -----------------------------------------------------------------------------
 // Format specifications

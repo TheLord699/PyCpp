@@ -1,0 +1,14 @@
+# expect-exit: 0
+# expect-stdout: True ok
+# expect-stdout: x a [1] 5 False
+def main() -> int:
+    xs: list[int] = []
+    s = "a"
+    if xs:
+        print("bad")
+    if s and not xs:
+        print(not xs, "ok")
+    name = "" or "x"
+    ys: list[int] = xs or [1]
+    print(name, s or "z", ys, 0 or 5, bool(xs))
+    return 0

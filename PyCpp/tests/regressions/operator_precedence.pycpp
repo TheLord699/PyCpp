@@ -1,0 +1,7 @@
+# expect-exit: 0
+# expect-stdout: 18 -4 512 0.5 True 1024.0 1024 4
+def main() -> int:
+    x = 3
+    p = &x
+    print(2 * 3 ** 2, -2 ** 2, 2 ** 3 ** 2, 2 ** -1, True or False and False, pow(2.0, 10), pow(2, 10), pow(3, 5, 239) - 0 * *p ** 2)
+    return 0

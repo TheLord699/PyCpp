@@ -1,0 +1,5 @@
+# expect-exit: 1
+# expect-stderr: error[E0011]: 'open()' is not supported yet by PyCPP
+def main() -> int:
+    f = open("x.txt")
+    return 0

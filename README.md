@@ -184,6 +184,9 @@ Supported syntax:
 - Membership tests: `x in items` / `x not in items` (list, dict and set membership, substring test for `str`).
 - Number literals: hex (`0xFF`), binary (`0b101`) and exponent floats (`1.5e3`). `bin()`, `oct()` and `hex()` return Python-style strings such as `"0b101"`.
 - Python arithmetic: `/` is true division (`7 / 2` is `3.5`), `//` floors (`-7 // 2` is `-4`), `%` takes the sign of the divisor, and `**` on integers stays an integer. Dividing by zero stops the program with `ZeroDivisionError`.
+- Triple-quoted strings (`"""..."""`, `'''...'''`, also with `r`, `f` and `rf`) may span lines. A string that is a statement on its own is a docstring and is ignored. Adjacent literals join (`("abc" "def")`).
+- `and` / `or` on two values of the same type return one of them (`name or "anon"`); an empty `str`, `list`, `dict` or `set` is false.
+- Indexing or iterating a `str` gives 1-character strings (`s[0] + s[1]` is `"ab"`); `c: char = s[0]` still gives a `char`.
 - `print()` writes Python-style text: `True` / `False`, floats such as `3.0` and `0.1`, and `[1, 2]` / `{'a': 1}` for containers.
 - `list()`, `dict()` and `set()` create empty collections, typed by the declaration: `d: dict[str, int] = dict()`.
 - f-strings with Python's format specs: `f"{name!r:>10} {price:8.2f} {count:,} {flags:#x} {ratio:.1%} {total=}"`. `{{` and `}}` are literal braces.

@@ -1,0 +1,18 @@
+# expect-exit: 0
+# expect-stdout: 800.0 2 7 7 2 3.5 49 4.0 ab [1, 2] 6
+constexpr W: int = 800
+constexpr H: float = float(W)
+constexpr B: int = int(2.5)
+constexpr C: int = max(7, 3)
+constexpr D: int = abs(-7)
+constexpr E: int = round(2.5)
+constexpr F: float = 7 / 2
+constexpr G: int = 7 ** 2
+constexpr R: double = sqrt(16.0)
+constexpr S: str = "a" + "b"
+constexpr L: list[int] = [1, 2]
+constexpr N: int = C - len("a")
+
+def main() -> int:
+    print(H, B, C, D, E, F, G, R, S, L, N)
+    return 0

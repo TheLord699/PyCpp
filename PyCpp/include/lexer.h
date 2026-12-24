@@ -93,6 +93,7 @@ struct Token {
     // diagnostic can underline exactly the source text an expression came from.
     int end_line = 0;
     int end_column = 0;
+    bool triple = false;   // a """...""" string (f-string positions differ)
 
     Token(TokenType t, const std::string& v, int l, int c)
         : type(t), value(v), line(l), column(c), end_line(l), end_column(c + static_cast<int>(v.size())) {
@@ -112,6 +113,8 @@ private:
     void skipComment();
     Token readNumber();
     Token readString();
+    bool atTripleQuote(size_t at) const;
+    Token readTripleString(bool raw, bool fstring);
     Token readFString();
         Token readRawString();   // fix.py5:raw-string
     Token readIdentifier();

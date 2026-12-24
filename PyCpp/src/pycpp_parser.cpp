@@ -83,6 +83,8 @@ static std::string syntaxHint(const std::string& m) {
         return "this line is indented more than the block it belongs to; align it with the lines above";
     if (has("inconsistent indentation"))
         return "use the same number of spaces for every line of a block (a tab counts as 4 spaces)";
+    if (has("unterminated triple-quoted string"))
+        return "add the matching triple quote (\"\"\" or ''' ) to close this string";
     if (has("unterminated string"))
         return "add the closing quote before the end of the line";
     if (has("expected ')'"))
@@ -113,6 +115,7 @@ static const char* syntaxCode(const std::string& m) {
     auto has = [&](const char* s) { return m.find(s) != std::string::npos; };
     if (has("f-string")) return "E0014";
     if (has("unexpected character")) return "E0001";
+    if (has("unterminated triple-quoted string")) return "E0002";
     if (has("unterminated string")) return "E0002";
     if (has("expected ':'")) return "E0003";
     if (has("indented block") || has("indented class body") || has("indented struct body") ||
@@ -2619,10 +2622,19 @@ std::unique_ptr<Expr> PyCppParser::parseNot() {
 }
 
 std::unique_ptr<Expr> PyCppParser::parseBooleanOperations() {
-    auto expr = parseNot();
-    while (check(TokenType::AND) || check(TokenType::OR)) {
+    auto expr = parseAnd();
+    while (check(TokenType::OR)) {
         const Token op = advance();
-        expr = makeBinary(std::move(expr), op, op.type == TokenType::AND ? "and" : "or", parseNot());
+        expr = makeBinary(std::move(expr), op, "or", parseAnd());
+    }
+    return expr;
+}
+
+std::unique_ptr<Expr> PyCppParser::parseAnd() {
+    auto expr = parseNot();
+    while (check(TokenType::AND)) {
+        const Token op = advance();
+        expr = makeBinary(std::move(expr), op, "and", parseNot());
     }
     return expr;
 }
@@ -2831,17 +2843,32 @@ std::unique_ptr<Expr> PyCppParser::parseUnary() {
         unary->op = op_token.value;
         unary->line = op_token.line;
         unary->column = op_token.column;
-        unary->operand = parseUnary();
+        const bool address_op = op_token.type == TokenType::STAR || op_token.type == TokenType::BITWISE_AND;
+        unary->operand = address_op && !check(TokenType::STAR) && !check(TokenType::BITWISE_AND)
+                             ? parsePrimary() : parseUnary();   // *p ** 2 is (*p) ** 2
         finishSpan(unary.get(), first);
+        if (address_op && check(TokenType::DOUBLE_STAR)) {
+            const Token op = advance();
+            return makeBinary(std::move(unary), op, "**", parseUnary());
+        }
         return unary;
     }
-    return parsePrimary();
+    return parsePower();
+}
+
+std::unique_ptr<Expr> PyCppParser::parsePower() {
+    auto base = parsePrimary();
+    if (base && check(TokenType::DOUBLE_STAR)) {
+        const Token op = advance();
+        return makeBinary(std::move(base), op, "**", parseUnary());   // 2 ** -1, 2 ** 3 ** 2
+    }
+    return base;
 }
 
 std::unique_ptr<Expr> PyCppParser::parseFactor() {
     auto expr = parseUnary();
     while (check(TokenType::STAR) || check(TokenType::SLASH) || check(TokenType::PERCENT) ||
-           check(TokenType::DOUBLE_STAR) || check(TokenType::FLOOR_DIVIDE)) {
+           check(TokenType::FLOOR_DIVIDE)) {
         const Token op = advance();
         expr = makeBinary(std::move(expr), op, op.value, parseUnary());
     }
@@ -2926,15 +2953,38 @@ std::unique_ptr<Expr> PyCppParser::parsePrimary() {
                 result = std::move(lit);
             }
         }
-        else if (check(TokenType::FSTRING)) {
-            result = parseFString(advance());
-        }
-        else if (match(TokenType::STRING_LITERAL)) {
-            auto lit = std::make_unique<StringLiteral>();
-            lit->value = tokens[position - 1].value;
-            lit->line = tokens[position - 1].line;
-            lit->column = tokens[position - 1].column;
-            result = std::move(lit);
+        else if (check(TokenType::FSTRING) || check(TokenType::STRING_LITERAL)) {
+            // adjacent literals join, as in Python: ("abc" "def"), f"a{x}" "b"
+            auto one = [&]() -> std::unique_ptr<Expr> {
+                const Token token = advance();
+                if (token.type == TokenType::FSTRING) return parseFString(token);
+                auto lit = std::make_unique<StringLiteral>();
+                lit->value = token.value;
+                lit->line = token.line;
+                lit->column = token.column;
+                return lit;
+            };
+            result = one();
+            while (check(TokenType::FSTRING) || check(TokenType::STRING_LITERAL)) {
+                auto next = one();
+                auto a = dynamic_cast<StringLiteral*>(result.get());
+                auto b = dynamic_cast<StringLiteral*>(next.get());
+                if (a && b) { a->value += b->value; continue; }
+                auto joined = std::make_unique<FString>();
+                joined->line = result->line;
+                joined->column = result->column;
+                for (auto* e : { &result, &next }) {
+                    if (auto f = dynamic_cast<FString*>(e->get())) {
+                        for (auto& part : f->parts) joined->parts.push_back(std::move(part));
+                    }
+                    else {
+                        FStringPart part;
+                        part.text = static_cast<StringLiteral*>(e->get())->value;
+                        joined->parts.push_back(std::move(part));
+                    }
+                }
+                result = std::move(joined);
+            }
         }
         // Handle boolean literals
         else if (check(TokenType::TRUE) || check(TokenType::FALSE)) {
@@ -3525,7 +3575,16 @@ std::unique_ptr<Expr> PyCppParser::parseFString(const Token& token) {
     fs->line = token.line;
     fs->column = token.column;
     const std::string& raw = token.value;
-    const int body_column = token.column + 2;   // after f and the opening quote
+    const int body_column = token.column + (token.triple ? 4 : 2);   // after f and the opening quote(s)
+    // where raw[offset] is in the source: a triple-quoted f-string spans lines
+    auto place = [&](size_t offset) {
+        int at_line = token.line, at_column = body_column;
+        for (size_t k = 0; k < offset && k < raw.size(); ++k) {
+            if (raw[k] == '\n') { ++at_line; at_column = 1; }
+            else ++at_column;
+        }
+        return std::make_pair(at_line, at_column);
+    };
 
     std::string text;
     auto flushText = [&] {
@@ -3536,7 +3595,7 @@ std::unique_ptr<Expr> PyCppParser::parseFString(const Token& token) {
         text.clear();
     };
     auto fail = [&](const std::string& message, size_t offset) {
-        reportError(message, token.line, body_column + static_cast<int>(offset));
+        reportError(message, place(offset).first, place(offset).second);
     };
 
     for (size_t i = 0; i < raw.size(); ++i) {
@@ -3600,13 +3659,14 @@ std::unique_ptr<Expr> PyCppParser::parseFString(const Token& token) {
         // Lex and parse the expression on its own, then move its tokens to where they are
         Lexer lexer(expr_text);
         std::vector<Token> field_tokens = lexer.tokenize();
-        const int shift = body_column + static_cast<int>(open + 1) - 1;
+        const auto origin = place(open + 1);
+        const int shift = origin.second - 1;
         std::vector<Token> placed;
         for (auto t : field_tokens) {
             if (t.type == TokenType::NEWLINE || t.type == TokenType::INDENT || t.type == TokenType::DEDENT) continue;
-            t.line = token.line;
+            t.line = origin.first;
             t.column += shift;
-            t.end_line = token.line;
+            t.end_line = origin.first;
             t.end_column += shift;
             placed.push_back(t);
         }
@@ -3623,6 +3683,11 @@ std::unique_ptr<Expr> PyCppParser::parseFString(const Token& token) {
             part.expr.reset();
         }
         for (auto& err : sub.errors) errors.push_back(err);
+        if (part.spec.find('{') != std::string::npos) {   // f"{x:>{width}}": the spec is an f-string too
+            const auto where = place(colon + 1);
+            Token spec_token(TokenType::FSTRING, part.spec, where.first, where.second - 2);
+            part.spec_expr = parseFString(spec_token);
+        }
         if (part.expr) fs->parts.push_back(std::move(part));
         i = j;
     }

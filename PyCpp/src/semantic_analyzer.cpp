@@ -610,6 +610,15 @@ std::string SemanticAnalyzer::computeExpressionType(Expr* expr) {
         static const std::unordered_set<std::string> bool_ops = {
             "<", ">", "<=", ">=", "==", "!=", "and", "or", "is", "is not", "in", "not in"
         };
+        if (bin_op->op == "and" || bin_op->op == "or") {
+            auto norm = [](std::string t) { return isStrType(t) ? std::string("std::string") : t; };
+            const std::string l = norm(getExpressionType(bin_op->left.get()));
+            const std::string r = norm(getExpressionType(bin_op->right.get()));
+            if (l == r && (isStrType(l) || isIntegerType(l) || isFloatType(l) || startsWith(l, "std::vector<") ||
+                           startsWith(l, "std::map<") || startsWith(l, "std::set<")) && l.find("auto") == std::string::npos)
+                return l;
+            return "bool";
+        }
         if (bool_ops.count(bin_op->op)) return "bool";
         const std::string left = getExpressionType(bin_op->left.get());
         if (bin_op->op == "/") {   // true division: integers give a double, as in Python
@@ -654,7 +663,7 @@ std::string SemanticAnalyzer::computeExpressionType(Expr* expr) {
                 }
                 return "auto";
             }
-            if (isStrType(container)) return "char";
+            if (isStrType(container)) return "std::string";
             if (!container.empty() && container.back() == '*')
                 return container.substr(0, container.size() - 1);
             return "auto";
@@ -751,8 +760,21 @@ std::string SemanticAnalyzer::computeExpressionType(Expr* expr) {
             }
             if ((n == "min" || n == "max" || n == "sum") && call->arguments.size() == 1)
                 return elementTypeOf(getExpressionType(call->arguments[0].get()));
+            if ((n == "min" || n == "max") && call->arguments.size() > 1) {
+                for (auto& a : call->arguments) {
+                    const std::string t = getExpressionType(a.get());
+                    if (isFloatType(t)) return t;
+                }
+            }
             if ((n == "min" || n == "max" || n == "abs") && !call->arguments.empty())
                 return getExpressionType(call->arguments[0].get());
+            if ((n == "random" || n == "uniform") && isBuiltinNamed(n)) return "double";
+            if (n == "hash" && isBuiltinNamed(n)) return "int64_t";
+            if (n == "pow" && isBuiltinNamed(n) && call->arguments.size() >= 2) {
+                const std::string a = getExpressionType(call->arguments[0].get());
+                const std::string b = getExpressionType(call->arguments[1].get());
+                return isIntegerType(a) && isIntegerType(b) ? "int" : "double";
+            }
             auto fn = functions.find(n);
             if (fn != functions.end()) {
                 Symbol* bound = findSymbol(n);
@@ -920,6 +942,7 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
         for (auto& part : fstr->parts) {
             if (!part.expr) continue;
             analyzeExpression(part.expr.get());
+            analyzeExpression(part.spec_expr.get());
             if (getExpressionType(part.expr.get()) == "void")
                 errorAt("E0104", "this f-string field has no value: the function returns nothing", part.expr.get());
         }
@@ -945,7 +968,8 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
             const std::string elem = clause.over_dict_keys ? mapTypes(iter_type).first
                                    : clause.var_names.size() == 1 ? elementTypeOf(iter_type) : "auto";
             for (const auto& name : clause.var_names) addSymbol(name, elem, true, clause.line, clause.column);
-            for (auto& cond : clause.conditions) analyzeExpression(cond.get());
+            if (isStrType(iter_type)) clause.iterable->iterates_str = true;
+            for (auto& cond : clause.conditions) { analyzeExpression(cond.get()); markTruth(cond.get()); }
         }
         analyzeExpression(comp->element.get());
         if (comp->value) analyzeExpression(comp->value.get());
@@ -1046,7 +1070,6 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
             analyzeExpression(bin_op->right.get());
             if (auto target = dynamic_cast<CallExpr*>(bin_op->left.get());
                 target && target->is_subscript && !target->arguments.empty() &&
-                dynamic_cast<SliceExpr*>(target->arguments[0].get()) &&
                 isStrType(getExpressionType(target->callee.get()))) {
                 errorAt("E0008", "a str cannot be changed in place", bin_op->left.get(),
                         "build a new string instead, e.g. s = s[:i] + \"x\" + s[i + 1:]");
@@ -1066,6 +1089,19 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
             adoptSequenceType(bin_op->right.get(), left_type);
             if (auto m = dynamic_cast<MemberAccess*>(bin_op->left.get())) {   // self.callback = lambda ...
                 if (auto lam = dynamic_cast<Lambda*>(bin_op->right.get())) { (void)m; lam->by_value = true; }
+            }
+        }
+        else if (bin_op->op == "and" || bin_op->op == "or") {
+            analyzeExpression(bin_op->left.get());
+            analyzeExpression(bin_op->right.get());
+            const std::string result = getExpressionType(bin_op);
+            if (result != "bool") {
+                bin_op->seq_op = bin_op->op == "or" ? "or_value" : "and_value";
+                bin_op->seq_type = result;
+            }
+            else {
+                markTruth(bin_op->left.get());
+                markTruth(bin_op->right.get());
             }
         }
         else {
@@ -1126,12 +1162,38 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
             else analyzeExpression(arg.get());
         }
 
+        if (auto id = dynamic_cast<Identifier*>(call->callee.get()); id && !call->is_subscript && isBuiltinNamed(id->name)) {
+            const std::string& n = id->name;
+            static const std::unordered_set<std::string> missing = {
+                "open", "help", "dir", "vars", "locals", "globals", "id", "hasattr", "getattr", "setattr", "delattr",
+                "issubclass" };
+            if (missing.count(n))
+                errorAt("E0011", "'" + n + "()' is not supported yet by PyCPP", id,
+                        n == "open" ? "use C++ streams: `use <fstream>` and std::ofstream / std::ifstream"
+                                    : "PyCPP has no run-time reflection; access the object or member directly");
+            size_t positional = 0;
+            for (auto& a : call->arguments) {
+                auto b = dynamic_cast<BinaryOp*>(a.get());
+                if (!b || b->op != "=") ++positional;
+            }
+            const bool all = n == "enumerate" || n == "zip" || n == "sorted" || n == "reversed" || n == "list" || n == "set";
+            const bool second = n == "map" || n == "filter" || n == "reduce";
+            const bool single = (n == "min" || n == "max") && positional == 1;
+            for (size_t i = 0; i < call->arguments.size(); ++i)
+                if ((all || (second && i == 1) || (single && i == 0)) &&
+                    isStrType(getExpressionType(call->arguments[i].get())))
+                    call->arguments[i]->iterates_str = true;
+        }
+
         bool keyword_args = false;
         for (auto& a : call->arguments)
             if (auto b = dynamic_cast<BinaryOp*>(a.get()); b && b->op == "=") keyword_args = true;
 
         if (call->is_subscript) {
             const std::string container = getExpressionType(call->callee.get());
+            if (isStrType(container) && call->arguments.size() == 1 &&
+                !dynamic_cast<SliceExpr*>(call->arguments[0].get()))
+                call->str_item = true;
             if (startsWith(container, "std::vector<") && call->arguments.size() == 1) {
                 const std::string index_type = getExpressionType(call->arguments[0].get());
                 checkIntegerTarget(call->arguments[0].get(), "int", "used as a list index");
@@ -1375,9 +1437,11 @@ void SemanticAnalyzer::analyzeExpression(Expr* expr) {
                         "only the result of calling an `async def` function can be awaited");
         }
         analyzeExpression(unary_op->operand.get());
+        if (unary_op->op == "not") markTruth(unary_op->operand.get());
     }
     else if (auto ternary_op = dynamic_cast<TernaryOp*>(expr)) {
         analyzeExpression(ternary_op->condition.get());
+        markTruth(ternary_op->condition.get());
         analyzeExpression(ternary_op->then_expr.get());
         analyzeExpression(ternary_op->else_expr.get());
     }
@@ -1644,6 +1708,16 @@ void SemanticAnalyzer::analyzeStatement(Stmt* stmt) {
                   "put this code inside `def main() -> int:`", len);
         }
     }
+    if (auto constant = dynamic_cast<ConstexprDef*>(stmt)) {
+        analyzeExpression(constant->value.get());
+        const std::string declared = typeToString(constant->type.get());
+        const std::string found = getExpressionType(constant->value.get());
+        if (!typesAreCompatible(declared, found))
+            errorAt("E0104", "mismatched types: '" + constant->name + "' is " + friendlyType(declared) +
+                    ", but the value is " + friendlyType(found), constant->value.get(),
+                    "convert explicitly, e.g. int(x), float(x) or str(x)");
+        return;
+    }
     if (auto expr_stmt = dynamic_cast<ExprStmt*>(stmt)) {
         analyzeExpression(expr_stmt->expr.get());
         if (auto ignored = dynamic_cast<CallExpr*>(expr_stmt->expr.get()))   // fix.py5:nodiscard
@@ -1842,7 +1916,8 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl* var) {
         if (auto call = dynamic_cast<CallExpr*>(var->value.get()))
             if (auto id = dynamic_cast<Identifier*>(call->callee.get()); id && id->name == "input" && !call->is_subscript)
                 converted_input = isIntegerType(type_name) || isFloatType(type_name) || type_name == "bool";
-        if (!converted_input && !typesAreCompatible(type_name, expr_type)) {
+        if (!converted_input && !(type_name == "char" && isStrType(expr_type)) &&
+            !typesAreCompatible(type_name, expr_type)) {
             error("E0104", "mismatched types: '" + var->var_name + "' is " + friendlyType(type_name) +
                 ", but the value is " + friendlyType(expr_type), var->line, var->column,
                 "convert explicitly, e.g. int(x), float(x) or str(x)");
@@ -2409,9 +2484,18 @@ bool SemanticAnalyzer::isValidAssignmentTarget(Expr* expr) {
     return false;
 }
 
+// Python truthiness: an empty str, list, dict or set is false
+void SemanticAnalyzer::markTruth(Expr* condition) {
+    if (!condition) return;
+    const std::string t = getExpressionType(condition);
+    if (isStrType(t) || startsWith(t, "std::vector<") || startsWith(t, "std::map<") || startsWith(t, "std::set<"))
+        condition->truthy = true;
+}
+
 // FIXED: Enhanced scope management for if statements
 void SemanticAnalyzer::analyzeIfStmt(IfStmt* if_stmt) {
     analyzeExpression(if_stmt->condition.get());
+    markTruth(if_stmt->condition.get());
 
     enterScope();
     analyzeBody(if_stmt->then_branch);
@@ -2419,6 +2503,7 @@ void SemanticAnalyzer::analyzeIfStmt(IfStmt* if_stmt) {
 
     for (auto& elif_pair : if_stmt->elif_branches) {
         analyzeExpression(elif_pair.first.get());
+        markTruth(elif_pair.first.get());
         enterScope();
         analyzeBody(elif_pair.second);
         exitScope();
@@ -2433,6 +2518,7 @@ void SemanticAnalyzer::analyzeIfStmt(IfStmt* if_stmt) {
 
 void SemanticAnalyzer::analyzeWhileStmt(WhileStmt* while_stmt) {
     analyzeExpression(while_stmt->condition.get());
+    markTruth(while_stmt->condition.get());
     enterScope();
     analyzeBody(while_stmt->body);
     exitScope();
@@ -2450,6 +2536,7 @@ void SemanticAnalyzer::analyzeForStmt(ForStmt* for_stmt) {
     // The loop variable has the iterable's element type when it is known
     // (for p in players: p.update() is then checked like any other call).
     const std::string iter_type = getExpressionType(for_stmt->iterable.get());
+    if (isStrType(iter_type)) for_stmt->iterable->iterates_str = true;
     enterScope();
     if (const std::string en = enumNamed(for_stmt->iterable.get()); !en.empty() && for_stmt->var_names.size() <= 1) {
         addSymbol(for_stmt->var_name, en, true);   // for d in Direction
@@ -2938,7 +3025,7 @@ std::string SemanticAnalyzer::elementTypeOf(const std::string& container) {
     if (startsWith(container, "std::vector<") && container.back() == '>') return container.substr(12, container.size() - 13);
     if (startsWith(container, "std::set<") && container.back() == '>') return container.substr(9, container.size() - 10);
     if (startsWith(container, "std::map<") && container.back() == '>') return mapTypes(container).first;
-    if (isStrType(container)) return "char";
+    if (isStrType(container)) return "std::string";
     return "auto";
 }
 

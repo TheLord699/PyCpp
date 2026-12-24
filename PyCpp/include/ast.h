@@ -123,7 +123,11 @@ public:
 };
 
 // Base Expression
-class Expr : public ASTNode {};
+class Expr : public ASTNode {
+public:
+    bool truthy = false;         // a str/list/dict/set used as a condition (set by the analyzer)
+    bool iterates_str = false;   // a str that is iterated: its items are 1-character strs
+};
 
 class IntLiteral : public Expr {
 public:
@@ -201,6 +205,7 @@ public:
     std::vector<std::unique_ptr<Type>> type_args;
     // true for a[i] (indexing), false for f(x) (a call)
     bool is_subscript = false;
+    bool str_item = false;   // s[i] on a str: a 1-character str (set by the analyzer)
     bool packed_extras = false;   /* fix.py3:packed-ast */ // *args/**kwargs already collected by the analyzer
     void accept(ASTVisitor& visitor) override;
 };
@@ -282,6 +287,7 @@ struct FStringPart {
     std::string text;                // literal text (when expr is null)
     std::unique_ptr<Expr> expr;      // replacement field
     std::string spec;                // format spec after ':', e.g. ".2f"
+    std::unique_ptr<Expr> spec_expr; // set when the spec has its own {fields}
     char conversion = 0;             // 'r' or 's' from !r / !s
     std::string debug_text;          // f"{x=}" -> "x="
 };

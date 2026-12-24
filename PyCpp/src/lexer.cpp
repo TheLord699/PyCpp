@@ -109,6 +109,57 @@ Token Lexer::readNumber() {
     return Token(TokenType::NUMBER, number, start_line, start_column);
 }
 
+bool Lexer::atTripleQuote(size_t at) const {
+    return at + 2 < source.size() && (source[at] == '"' || source[at] == '\'') &&
+           source[at + 1] == source[at] && source[at + 2] == source[at];
+}
+
+// """...""" and '''...''', also r, f and rf forms. Line ends are kept (CRLF becomes LF).
+// An f-string keeps its escapes for the parser; a raw one has its backslashes doubled so
+// that the parser's unescaping gives them back.
+Token Lexer::readTripleString(bool raw, bool fstring) {
+    const int start_line = line;
+    const int start_column = column;
+    while (peek() != '"' && peek() != '\'') advance();   // prefix letters
+    const char quote = peek();
+    advance(); advance(); advance();
+    std::string str;
+    while (position < source.length()) {
+        if (peek() == quote && atTripleQuote(position)) {
+            advance(); advance(); advance();
+            Token t(fstring ? TokenType::FSTRING : TokenType::STRING_LITERAL, str, start_line, start_column);
+            t.triple = true;
+            return t;
+        }
+        char c = advance();
+        if (c == '\r' && peek() == '\n') continue;
+        if (c != '\\' || position >= source.length()) { str += c; continue; }
+        if (raw) {
+            const char next = advance();
+            str += fstring ? "\\\\" : "\\";
+            if (fstring && next == '\\') str += "\\\\";
+            else str += next;
+            continue;
+        }
+        char next = advance();
+        if (next == '\r' && peek() == '\n') next = advance();
+        if (next == '\n') continue;            // a backslash joins two lines
+        if (fstring) { str += '\\'; str += next; continue; }
+        switch (next) {
+        case 'n': str += '\n'; break;
+        case 't': str += '\t'; break;
+        case 'r': str += '\r'; break;
+        case 'a': str += '\a'; break;
+        case 'b': str += '\b'; break;
+        case 'f': str += '\f'; break;
+        case 'v': str += '\v'; break;
+        case '\\': case '"': case '\'': str += next; break;
+        default: str += '\\'; str += next; break;
+        }
+    }
+    return Token(TokenType::UNKNOWN, "unterminated triple-quoted string", start_line, start_column);
+}
+
 Token Lexer::readString() {
     int start_line = line;
     int start_column = column;
@@ -715,7 +766,30 @@ std::vector<Token> Lexer::tokenize() {
         }
 
         const size_t count_before = tokens.size();
-        if (std::isdigit(static_cast<unsigned char>(c))) {
+        // string prefixes: r, f, rf, fr
+        size_t quote_at = position;
+        bool raw = false, formatted = false;
+        while (quote_at < source.length() && quote_at < position + 2) {
+            const char p = static_cast<char>(std::tolower(static_cast<unsigned char>(source[quote_at])));
+            if (p == 'r' && !raw) raw = true;
+            else if (p == 'f' && !formatted) formatted = true;
+            else break;
+            ++quote_at;
+        }
+        const bool quoted = quote_at < source.length() && (source[quote_at] == '"' || source[quote_at] == '\'');
+        if (quoted && atTripleQuote(quote_at)) {
+            tokens.push_back(readTripleString(raw, formatted));
+        }
+        else if (quoted && raw && formatted) {   // rf"..."
+            advance();                           // one prefix letter; readFString skips the other
+            Token t = readFString();
+            std::string doubled;
+            for (char ch : t.value) { doubled += ch; if (ch == '\\') doubled += ch; }
+            if (t.type == TokenType::FSTRING) t.value = doubled;
+            t.column -= 1;
+            tokens.push_back(t);
+        }
+        else if (std::isdigit(static_cast<unsigned char>(c))) {
             tokens.push_back(readNumber());
         }
         else if ((c == 'r' || c == 'R') && position + 1 < source.length() &&   // fix.py5:raw-string-dispatch
@@ -776,5 +850,22 @@ std::vector<Token> Lexer::tokenize() {
     }
 
     tokens.emplace_back(TokenType::END_OF_FILE, "", line, column);
-    return tokens;
+
+    // A string that is a whole statement is a docstring (or a block comment): drop it, so it
+    // may appear anywhere, e.g. before super().__init__() or at the top of a module.
+    std::vector<Token> kept;
+    kept.reserve(tokens.size());
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i].type == TokenType::STRING_LITERAL) {
+            const bool starts = kept.empty() || kept.back().type == TokenType::NEWLINE ||
+                                kept.back().type == TokenType::INDENT || kept.back().type == TokenType::DEDENT;
+            const TokenType next = tokens[i + 1].type;
+            // a lone string with nothing around it is an expression (an f-string field: {'a'})
+            if (starts && (next == TokenType::NEWLINE || next == TokenType::DEDENT ||
+                           (next == TokenType::END_OF_FILE && !kept.empty())))
+                continue;
+        }
+        kept.push_back(tokens[i]);
+    }
+    return kept;
 }

@@ -134,6 +134,7 @@ private:   // the function being analysed (for parameter passing modes)
     void checkSuper(CallExpr* super_call);
     void bindExtendedArguments(CallExpr* call, const std::string& what, const FunctionSymbol& fs);   // fix.py3:bind-decl
     bool isSuperCall(Expr* expr);
+    void markTruth(Expr* condition);
     void adoptSequenceType(Expr* value, const std::string& target_type);
     void checkIntegerTarget(Expr* value, const std::string& target_type, const std::string& what);
 

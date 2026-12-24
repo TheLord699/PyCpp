@@ -32,6 +32,33 @@ std::string withoutComment(const std::string& line) {
     return line;
 }
 
+// Blanks out the contents of triple-quoted strings, so that an "import x" line inside a
+// docstring is not taken for an import. `open` carries the state from line to line.
+std::string withoutDocstrings(const std::string& line, char& open) {
+    std::string out;
+    char quote = '\0';
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        const bool triple = i + 2 < line.size() && line[i + 1] == c && line[i + 2] == c;
+        if (open) {
+            if (c == '\\') ++i;
+            else if (c == open && triple) { open = '\0'; i += 2; }
+            continue;
+        }
+        if (quote) {
+            out += c;
+            if (c == '\\' && i + 1 < line.size()) out += line[++i];
+            else if (c == quote) quote = '\0';
+            continue;
+        }
+        if (c == '#') break;
+        if ((c == '"' || c == '\'') && triple) { open = c; i += 2; continue; }
+        if (c == '"' || c == '\'') quote = c;
+        out += c;
+    }
+    return out;
+}
+
 std::string modulePath(std::string name) {
     name = trim(name);
     // An alias belongs to the imported module, not its filesystem name.
@@ -62,8 +89,9 @@ static void reportMissingModule(const std::string& file, const std::string& modu
     }
     std::string dotted = module;
     std::replace(dotted.begin(), dotted.end(), '/', '.');
+    char open_quote = '\0';
     for (size_t i = 0; i < d.snippet_lines.size(); ++i) {
-        const std::string stmt = trim(withoutComment(d.snippet_lines[i]));
+        const std::string stmt = trim(withoutDocstrings(d.snippet_lines[i], open_quote));
         if (stmt.rfind("import ", 0) != 0 && stmt.rfind("from ", 0) != 0) continue;
         const size_t p = d.snippet_lines[i].find(dotted);
         if (p == std::string::npos) continue;
@@ -132,8 +160,9 @@ std::vector<std::string> ImportResolver::extractImports(const std::string& filen
     }
 
     std::string line;
+    char open_quote = '\0';
     while (std::getline(file, line)) {
-        const std::string statement = trim(withoutComment(line));
+        const std::string statement = trim(withoutDocstrings(line, open_quote));
         if (statement.rfind("from ", 0) == 0) {
             const auto import_pos = statement.find(" import ", 5);
             if (import_pos != std::string::npos) {

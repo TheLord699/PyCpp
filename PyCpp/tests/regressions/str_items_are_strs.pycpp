@@ -1,0 +1,13 @@
+# expect-exit: 0
+# expect-stdout: ab AB True 65 b c
+# expect-stdout: a!b!c!
+# expect-stdout: ['a', 'b', 'c'] c a ['a', 'b', 'c'] a
+def main() -> int:
+    s = "abc"
+    first: char = s[0]
+    print(s[0] + s[1], chr(65) + chr(66), s[0] == "a", ord("A"), "abc"[-2], s[-1])
+    for ch in s:
+        print(ch + "!", end="")
+    print()
+    print(sorted("cab"), max(s), min(s), [c for c in s], first)
+    return 0

@@ -1,0 +1,18 @@
+# expect-exit: 0
+# expect-stdout: [10, 7, 4, 1] 2 pear 1.5 [1, 2]
+# expect-stdout: max() arg is an empty sequence
+# expect-stdout: 6 16 True 16.5
+def add(a: int, b: int) -> int:
+    return a + b
+
+def main() -> int:
+    r = range(10, 0, -3)
+    print(r, sum([True, True]), max("apple", "pear"), min(3, 1.5), str([1, 2]))
+    empty: list[int] = []
+    try:
+        print(max(empty))
+    except ValueError as e:
+        print(e)
+    u = uniform(1.0, 2.0)
+    print(reduce(add, [1, 2, 3]), reduce(add, [1, 2, 3], 10), u >= 1.0 and random() < 1.0 and hash("a") == hash("a"), sum([1.5, 2.0], 13))
+    return 0

@@ -256,7 +256,7 @@ void pycpp::forEachExpr(Expr* e, const std::function<void(Expr*)>& f) {
             for (auto& cond : clause.conditions) forEachExpr(cond.get(), f);
         }
     }
-    else if (auto fs = dynamic_cast<FString*>(e)) { for (auto& part : fs->parts) forEachExpr(part.expr.get(), f); }
+    else if (auto fs = dynamic_cast<FString*>(e)) { for (auto& part : fs->parts) { forEachExpr(part.expr.get(), f); forEachExpr(part.spec_expr.get(), f); } }
     else if (auto lam = dynamic_cast<Lambda*>(e)) forEachExpr(lam->body.get(), f);
 }
 

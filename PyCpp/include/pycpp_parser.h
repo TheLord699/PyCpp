@@ -104,6 +104,8 @@ public:
     std::unique_ptr<Expr> parseExpression();
     std::unique_ptr<Expr> parseAssignment();
     std::unique_ptr<Expr> parseBooleanOperations();
+    std::unique_ptr<Expr> parseAnd();
+    std::unique_ptr<Expr> parsePower();
     std::unique_ptr<Expr> parseNot();
     std::unique_ptr<Expr> parseComparisonWithIs();
     std::unique_ptr<Expr> parseComparison();

@@ -1,0 +1,48 @@
+# expect-exit: 0
+# expect-stdout: [line one|  line two|] 2
+# expect-stdout: raw\n x=5\t| say "hi" ''
+# expect-stdout: sum=9|next=5
+# expect-stdout: ab x1y     7| 3.14
+# expect-stdout: joined
+"""Module docstring.
+import does_not_exist
+from nowhere import nothing
+"""
+
+class Base:
+    """Class docstring."""
+    def __init__(self, n: int):
+        """Docstring of __init__."""
+        self.n = n
+
+class Child(Base):
+    def __init__(self):
+        """A docstring may come before super().__init__()."""
+        super().__init__(5)
+
+struct P:
+    """Struct docstring."""
+    x: int = 0
+
+def only_docstring():
+    """Nothing else."""
+
+def main() -> int:
+    """
+    Function docstring with "quotes" and # no comment.
+    """
+    s = """line one
+  line two
+"""
+    print("[" + s.replace("\n", "|") + "]", s.count("\n"))
+    n = Child().n
+    print(r"""raw\n""", rf'''x={n}\t|''', '''say "hi" ''' + "''")
+    print(f"""sum={
+        n + 4}|
+next={n}""".replace("\n", ""))
+    w = 5
+    print("a" 'b', f"x{1}" "y", f"{7:>{w}}|", f"{3.14159:.{2}f}")
+    print("""join\
+ed""")
+    only_docstring()
+    return 0

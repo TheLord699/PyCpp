@@ -1,0 +1,6 @@
+# expect-exit: 1
+# expect-stderr: error[E0008]: a str cannot be changed in place
+def main() -> int:
+    s = "abc"
+    s[0] = "x"
+    return 0

@@ -1943,14 +1943,19 @@ template<class A, class... B> auto max_of(const A& a, const B&... b) {
     return best;
 }
 template<class C> auto sum_of(const C& c) {
-    using E = std::decay_t<decltype(*c.begin())>;
-    std::conditional_t<std::is_same_v<E, bool>, long long, E> total{};
-    for (const auto& x : c) total += x;
+    // PyCpp vector<bool> sum fix: use value_type, not iterator proxy type.
+    using E = typename std::decay_t<C>::value_type;
+    using R = std::conditional_t<std::is_same_v<std::remove_cv_t<E>, bool>, long long, E>;
+    R total{};
+    for (const auto& x : c) total += static_cast<R>(x);
     return total;
 }
 template<class C, class S> auto sum_of(const C& c, S start) {
-    std::common_type_t<std::decay_t<decltype(*c.begin())>, S> total = start;
-    for (const auto& x : c) total += x;
+    // PyCpp vector<bool> sum fix: convert proxy references to the value type.
+    using E = typename std::decay_t<C>::value_type;
+    using R = std::common_type_t<E, S>;
+    R total = static_cast<R>(start);
+    for (const auto& x : c) total += static_cast<R>(x);
     return total;
 }
 
